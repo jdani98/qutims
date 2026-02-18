@@ -1,0 +1,23 @@
+# exclude:
+.trash/
+slurm*
+runpymulti.sh
+runpy.sh
+
+__pycache__/
+.ipynb_checkpoints/
+*.ipynb
+
+.venv/
+
+*.pkl
+*.h5
+*.hdf5
+*.out
+*.log
+results/
+*.json
+*.html
+.*-ckp/
+*-tmp/
+*.npy
