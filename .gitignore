@@ -21,3 +21,4 @@ results/
 .*-ckp/
 *-tmp/
 *.npy
+.tra*

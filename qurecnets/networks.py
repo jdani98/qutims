@@ -28,7 +28,7 @@ class emcParameters:
     Contains the parameters for encoding, evolution and output layer.
     """
 
-    def __init__(self, encoder:jnp.ndarray, evolver:jnp.ndarray, outlayer:jnp.ndarray, par_rng:Union[int,None]=None):
+    def __init__(self, encoder:jnp.ndarray, evolver:jnp.ndarray, outlayer:jnp.ndarray, par_seed:int=0):
         """Class constructor
         """
         # self.rng = np.random.default_rng(par_rng)
@@ -36,6 +36,7 @@ class emcParameters:
         self.evolver = evolver
         self.encoder = encoder
         self.outlayer = outlayer
+        self.par_seed = par_seed
     
         # self.evolverParameters = evolver.getRndParameters(self.rng)
         # self.encoderParameters = encoder.getRndParameters(self.rng)
@@ -65,7 +66,7 @@ class emcParameters:
 
 
     def tree_flatten(self):
-        children = (self.encoder,self.evolver,self.outlayer,)
+        children = (self.encoder,self.evolver,self.outlayer,self.par_seed,)
         return (children, None)
     
     @classmethod
@@ -87,7 +88,7 @@ class EMCNet(QuantumRecurrentNet):
     return a nT-length array with a linear combination of a set of observables' expectation values each time step.
     """
 
-    def __init__(self, nT:int, nE:int, nM:int, encoder:encoderUnitary, evolver:evolverUnitary, outlayer:outOperator, shots:Union[int,None]=0, shot_rng:Union[int,jax.Array]=0, par_rng:Union[int,jax.Array]=0):
+    def __init__(self, nT:int, nE:int, nM:int, encoder:encoderUnitary, evolver:evolverUnitary, outlayer:outOperator, shots:Union[int,None]=0, shot_seed:int=0, par_seed:int=0):
         """Class constructor to define emulator's attributes. The QRNN inner structure is defined through encoderUnitary, evolverUnitary and outOperator objects.
 
         Args:
@@ -99,13 +100,14 @@ class EMCNet(QuantumRecurrentNet):
             outlayer (outOperator): Operator for outputlayer.
             shots (int, optional): Fixed number of shots for sampling noise. If 0, no sampling noise. Defaults to 0.
                                    Sampling noise is stochastic gaussian noise added to the expectation value, with a standard deviation given by quantum mechanics postulates.
-            shot_rng (Union[int,np.random.Generator,None], optional): Fixed random generator or seed for sampling noise. Defaults to None.
-            par_rng (Union[int,np.random.Generator,None], optional): Fixed random generator or seed for random parameter initialization. Defaults to None.
+            shot_seed (int, optional): Fixed seed for sampling noise. Defaults to 0.
+            par_seed (int, optional): Fixed seed for random parameter initialization. Defaults to 0.
         """
 
         ARGS = dict(locals())
         ARGS.pop('self', None)
 
+        assert nE > 0, "Number of qubits in E cannot be 0."
         assert nE == encoder.nE and nE == evolver.nE and nE == outlayer.nE, "Number of qubits in E must be the same for encoder, evolver and outlayer."
         assert nM == evolver.nM, "Number of qubits in M must be the same for evolver."
 
@@ -121,17 +123,18 @@ class EMCNet(QuantumRecurrentNet):
         self.outlayer = outlayer
 
         self.shots = shots
-        if not isinstance(shot_rng, jax.Array): shot_rng = jax.random.key(shot_rng)
-        self.shot_rng = shot_rng
-        if not isinstance(shot_rng, jax.Array): par_rng = jax.random.key(par_rng)
-        self.par_rng  = par_rng
+        self.shot_seed = shot_seed
+        self.shot_key = jax.random.PRNGKey(shot_seed)
+
+        self.par_seed = par_seed
+        self.par_key  = jax.random.PRNGKey(par_seed)
 
         self.Nparams = self.encoder.Nparams + self.evolver.Nparams + self.outlayer.Nparams
 
         self.ncev_analytic = (self.encoder.Nparams + self.evolver.Nparams) * self.nT
 
         #local_vars = locals()
-        #ATTRS = {'nT': nT, 'nE': nE, 'nM': nM, 'shots': shots, 'shot_rng': shot_rng, 'par_rng': par_rng}
+        #ATTRS = {'nT': nT, 'nE': nE, 'nM': nM, 'shots': shots, 'shot_seed': shot_seed, 'par_seed': par_seed}
         INFO = {'_class_': self.__class__.__name__, '_args_': ARGS}
         INFO['_args_']['encoder'] = self.encoder.info
         INFO['_args_']['evolver'] = self.evolver.info
@@ -182,26 +185,31 @@ class EMCNet(QuantumRecurrentNet):
     
 
 
-    def getRndParameters(self, par_rng:int=0) -> emcParameters:
+    def getRndParameters(self, par_seed:Union[int,None]=None) -> emcParameters:
         """Get random parameters for encoding, evolution and output layer.
 
         Args:
-            par_rng (int, optional): Seed for random number generator. Defaults to 0.
+            par_seed (int, optional): Seed for random number generator. Defaults to 0.
 
         Returns:
             emcParameters: An object containing the random parameters for encoding, evolution and output layer.
         """
 
+        if par_seed==None: par_key = self.par_key
+        if isinstance(par_seed,int): par_key = jax.random.PRNGKey(par_seed)
+
         parameters = emcParameters(self.encoder, self.evolver, self.outlayer)
-        parameters.encoder = self.encoder.getRndParameters(par_rng)
-        parameters.evolver = self.evolver.getRndParameters(par_rng)
-        parameters.outlayer = self.outlayer.getRndParameters(par_rng)
+        parameters.encoder, next_key = self.encoder.getRndParameters(par_key)
+        parameters.evolver, next_key = self.evolver.getRndParameters(next_key)
+        parameters.outlayer, next_key = self.outlayer.getRndParameters(next_key)
+
+        if par_seed==None: self.par_key = next_key
 
         return parameters
 
 
     #@partial(jax.jit, static_argnums=(0,))
-    def __call__(self, theta:Union[emcParameters, jnp.ndarray], x:Union[jnp.ndarray], shots:Union[int,None]=None, shot_rng:Union[int,jax.Array,None]=None):
+    def __call__(self, theta:Union[emcParameters, jnp.ndarray], x:jnp.ndarray, shots:Union[int,None]=None, shot_seed:Union[int,None]=None):
         """Emulation of QRNN. It takes multidimensional data for each time step and this method returns the expectation values every
         time step after Density Matrix emulation. This method uses an Operator-Sum Representation for reducing memory and time requirements.
 
@@ -210,12 +218,14 @@ class EMCNet(QuantumRecurrentNet):
             x (Union[jax.numpy.ndarray, list]): Input data. Its shape must be (nT,nE)
             shots (Union[int,None], optional): Number of shots for simulated sampling noise. Defaults to None.
                                                If None, the number is defined in the constructor; else, the argument value is considered.
-            shot_rng (Union[int,jax.Array,None], optional): random generator or seed for sampling noise. Defaults to None.
-                                                                      If None, the number is defined in the constructor; else, the argument value is considered.
+            shot_seed (Union[int,None], optional): random generator or seed for sampling noise. Defaults to None.
+                                                   If None, the number is defined in the constructor; else, the argument value is considered.
 
         Returns:
             jax.numpy.array: An array of expectation values for every time step.
         """
+
+        assert x.shape==(self.nT,self.nE), "Input shape mismatch"
 
         if type(theta) is not emcParameters:
             theta = self.array_to_emcParameters(theta)
@@ -239,27 +249,33 @@ class EMCNet(QuantumRecurrentNet):
 
 
         if shots==None: shots = self.shots
-        if shot_rng==None: shot_rng = self.shot_rng
-        if type(shot_rng) is int: shot_rng = jax.random.key(shot_rng)
+        if shot_seed==None: shot_key = self.shot_key
+        if isinstance(shot_seed,int): shot_key = jax.random.key(shot_seed)
 
-        return self.outlayer(theta.outlayer, probs, shots=shots, shot_rng=shot_rng)
+        output, final_key = self.outlayer(theta.outlayer, probs, shots=shots, shot_key=shot_key)
+
+        if shot_seed==None: self.shot_key = final_key
+
+        return output
     
 
 
     def tree_flatten(self):
-        children = (self.NE,self.NM,self.Nparams,self.ncev_analytic,self.info,)
-        aux_data = (self.nT,self.nE,self.nM,self.encoder,self.evolver,self.outlayer,self.shots,self.shot_rng,self.par_rng,)
+        children = (self.NE,self.NM,self.Nparams,self.ncev_analytic,self.info,self.shot_key,self.par_key,)
+        aux_data = (self.nT,self.nE,self.nM,self.encoder,self.evolver,self.outlayer,self.shots,self.shot_seed,self.par_seed,)
         return (children, aux_data)
     
     @classmethod
     def tree_unflatten(cls,aux_data,children):
-        NE,NM,Nparams,ncev_analytic,info = children
+        NE,NM,Nparams,ncev_analytic,info,shot_key,par_key = children
         obj=cls(*aux_data)
         obj.NE=NE
         obj.NM=NM
         obj.Nparams=Nparams
         obj.ncev_analytic=ncev_analytic
         obj.info=info
+        obj.shot_key=shot_key
+        obj.par_key=par_key
         return obj
 
 

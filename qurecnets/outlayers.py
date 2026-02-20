@@ -17,19 +17,15 @@ from jax.tree_util import register_pytree_node_class
 from typing import Union
 
 
+_default_key = jax.random.PRNGKey(0)
+
+
 class outOperator:
-    def __init__(self, nE:int, shots:int=0, shot_rng:Union[int, jax.Array,None]=None, par_rng:Union[int, jax.Array,None]=None):
+    def __init__(self, nE:int, shots:int=0):
         self.nE = nE
         self.NE = 2**nE
 
         self.shots = shots
-
-        if isinstance(shot_rng,int): shot_rng = jax.random.key(shot_rng)
-        if isinstance(shot_rng,type(None)): shot_rng = jax.random.key(0)
-        if isinstance(par_rng,int): par_rng  = jax.random.key(par_rng)
-        if isinstance(shot_rng,type(None)): par_rng = jax.random.key(0)
-        self.shot_rng = shot_rng
-        self.par_rng  = par_rng
 
         self.info = {}
 
@@ -39,17 +35,15 @@ class expectZ(outOperator):
     """Class to evaluate Z-expectation value each time step after QRNN emulator methods emulates and returns the probabilities of measurement plus (optionally) a bias.
     """
 
-    def __init__(self, nE:int, bias:bool=True,shots:int=0, shot_rng:Union[int, jax.Array, None]=None, par_rng:Union[int, jax.Array, None]=None):
+    def __init__(self, nE:int, bias:bool=True,shots:int=0):
         """Class constructor for the CZladder2p1 ansatz.
 
         Args:
             nE (int): Number of entangled qubits.
             bias (bool, optional): If True, the output layer will add a bias to the Z-expectation value. Defaults to True.
             shots (int, optional): Number of shots for simulated sampling noise. Defaults to 0.
-            shot_rng (Union[int, jax.Array], optional): seed or random generator for sampling noise. Defaults to None (then, initial key is 0).
-            par_rng (Union[int, jax.Array], optional):  seed or random generator for random parameter initialization. Defaults to None (then, initial key is 0).
         """
-        super().__init__(nE, shots, shot_rng, par_rng)
+        super().__init__(nE, shots)
 
         ARGS = dict(locals())
         ARGS.pop('self', None)
@@ -74,7 +68,7 @@ class expectZ(outOperator):
     
 
 
-    def __call__(self, theta:jnp.ndarray, probs:jnp.ndarray, shots:Union[int,None]=None, shot_rng:Union[int, jax.Array]=None):
+    def __call__(self, theta:jnp.ndarray, probs:jnp.ndarray, shots:Union[int,None]=None, shot_key:jax.Array=_default_key):
         """Compute Z-expectation value.
 
         Args:
@@ -82,15 +76,12 @@ class expectZ(outOperator):
             probs (jax.numpy.ndarray): Probabilities of measurement every time step after QRNN emulation. shape (nT,NE)
             shots (Union[int,None], optional): Number of shots for simulated sampling noise. Defaults to None.
                                                If None, the number is defined in the constructor; else, the argument value is considered.
-            shot_rng (Union[int, jax.Array, None], optional): seed or random generator for sampling noise. Defaults to None.
-                                                              If None, the number is defined in the constructor; else, the argument value is considered.
+            shot_key (jax.Array, optional): key for sampling noise. Defaults to jax.random.PRNGKey(0).
         Returns:
-            jax.numpy.ndarray: Z-expectation value for time in nT time steps.
+            jax.numpy.ndarray, jax.Array: Z-expectation value for time in nT time steps, random key.
         """
         
         if shots==None: shots = self.shots
-        if shot_rng==None: shot_rng = self.shot_rng
-        if type(shot_rng) is int: shot_rng = jax.random.key(shot_rng)
 
         if not self.bias:
             bias = 0.
@@ -99,11 +90,12 @@ class expectZ(outOperator):
 
         expZ = jnp.dot(probs,self.flips).T
 
-        if not shots:
-            return expZ + bias
-        if shots:
+        if shots==0:
+            return expZ + bias, shot_key
+        if shots>0:
             sZ = jnp.sqrt((1.-expZ*expZ)/shots)
-            return expZ+jax.random.normal(shot_rng)[0]*sZ  + bias
+            shot_key, subkey = jax.random.split(shot_key)
+            return expZ+jax.random.normal(shot_key)*sZ  + bias, shot_key
         
     
 
@@ -132,23 +124,21 @@ class expectZ(outOperator):
     
 
 
-    def getRndParameters(self, par_rng:Union[int,jax.Array,None]=None):
+    def getRndParameters(self, par_key:jax.Array=_default_key):
         """Get random parameters for the output layer.
 
         Args:
-            par_rng (Union[int,jax.numpy.random.Generator], optional): seed or random generator for sampling noise. Defaults to None.
-                                                                             If None, the number is defined in the constructor; else, the argument value is considered.
+            par_key (jax.Array, optional): seed or random generator for sampling noise. Defaults to jax.random.PRNGKey(0).
         Returns:
-            jax.numpy.array: Random parameters for the output layer.
+            jax.numpy.ndarray: Random parameters for the output layer.
         """
 
-        if par_rng==None: par_rng = self.par_rng
-        if type(par_rng) is int: par_rng = jax.random.key(par_rng)
+        par_key, subkey = jax.random.split(par_key)
         
         if self.bias:
-            return jax.random.uniform(par_rng, 1)
+            return jax.random.uniform(subkey, 1), par_key
         else:
-            return jnp.array([])
+            return jnp.array([]), par_key
     
 
     def tree_flatten(self):

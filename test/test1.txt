@@ -1,0 +1,127 @@
+TEST DE ERRORES Y FICHEROS
+Se han ejecutado numerosos test sobre el script test1.py en esta versión como base. Son test de errores y ficheros de salida. No se comprueban los resultados.
+Por seguridad se adjunta al final de este txt, por si sufriera modificaciones.
+En cada elemento de la lista, indico el código del test realizado y el parámetro modificado en el script original test1.py.
+
+    1. TEST SOBRE LOS ARGUMENTOS DE CLASE. Ejecutado en compute -c 4
+        1-1 Se ponen mal a propósito las proporciones de tr,val,tst. Da un Assertion Error como debería.
+        1-2 Normalize=True
+        1-3 Shuffle=False
+        1-4 batch_size=2. Se prueban este y los siguientes valores. Aunque no se completen los batches, automáticamente el último se crea más pequeño y no salta advertencia.
+            1-4-2 batch_size=20
+            1-4-3 batch_size=26
+        1-5 early_stop=1
+            1-5-2 early_stop=2
+        1-6 shots=1000
+    
+    2. TEST SOBRE LOS ARGUMENTOS DE fit. Ejecutado en compute -c 4
+        2-1 Tenemos todo desactivado (salvo se indique lo contrario) y activamos de uno en uno.
+            2-1-0 Todo False o 0.
+            2-1-1 save_object=True
+            2-1-2 save_hdf5=True
+            2-1-3 save_shuffle=True
+            2-1-4 Verbosidad
+                2-1-4-1 verbose=1 (a nivel de epoch)
+                2-1-4-2 verbose=2 (a nivel de minibatch)
+            2-1-5 Guardado de parámetros
+                2-1-5-1 saveparam=1 (a nivel de epoch)
+                2-1-5-2 saveparam=2 (a nivel de minibatch)
+            2-1-6 Guardado de gradientes
+                2-1-6-1 savegrad=1 (a nivel de epoch)
+                2-1-6-1 savegrad=2 (a nivel de minibatch)
+            2-1-7 Guardado de norma de gradientes
+                2-1-7-1 savegradN=1 (a nivel de epoch)
+                2-1-7-2 savegradN=2 (a nivel de minibatch)
+            2-1-8 saveloss=True
+            2-1-9 savecost=True
+            2-1-10 checkpoint=2. No puedo comprobar si se ha guardado o no.
+                2-1-10-1 checkpoint=2, verbose=1, epochs=20. Interrumpo con Ctrl-C el proceso y observo que ahora sí queda guardado, además del HDF5 que es necesario para la recuperación.
+            2-2 Todo True o 2, checkpoint=1. Tarda 13 s frente a los 6-7 de los otros procesos.
+            
+
+
+
+
+
+==== test1.py ========
+# -*- coding: utf-8 -*-
+
+"""
+ Title: TEST 1.
+ Description: TEST TRAINER.
+
+Modified 19/02/2026. Original reated 25/11/2025
+@author: jdviqueira
+
+Copyright 2026 José Daniel Viqueira
+"""
+
+import sys
+sys.path.append('..')
+import argparse
+
+from qurecnets.networks import EMCNet, emcParameters
+from qurecnets.unilayers import encodeP2, CZladder2p1
+from qurecnets.lossfs import mse, rmse
+from qurecnets.outlayers import expectZ
+from qurecnets.modelling import Model
+
+import jax
+import jax.numpy as jnp
+import optax
+
+import time
+
+
+#jax.distributed.initialize() # !!! activate only if using sbatch
+
+nT=10; nE=1; nM=2; nL=3; nx=3
+job_id=sys.argv[1]
+norm_factor=1
+step_size=0.1
+Nwout = 5
+
+job_id_seed = sum([int(a) for a in job_id.split('-')])
+
+# main
+encoder = encodeP2(nE, nx)
+evolver = CZladder2p1(nE, nM, nL)
+outlayer = expectZ(nE)
+
+qrnn = EMCNet(nT=nT, nE=nE, nM=nM, encoder=encoder, evolver=evolver, outlayer=outlayer, par_rng=job_id_seed)
+
+lossf = mse()
+costf = rmse()
+
+opt = optax.adam(learning_rate=step_size, b1=0.9, b2=0.999, eps=1.e-8, mu_dtype=jnp.float32)
+dfname = 'random_uniform_251125s_3000p_1o.npy'
+
+ddist_seed = 40
+
+rng = jax.random.PRNGKey(ddist_seed)
+param_init = jax.random.uniform(rng, qrnn.encoder.Nparams+qrnn.evolver.Nparams+qrnn.outlayer.Nparams)
+
+TRAINING = Model(network=qrnn, lossf=lossf, costf=costf, wout=Nwout, 
+                datfile=dfname, partitions=(0.7,0.15,0.15), ddist_seed=ddist_seed, norm_factor=jnp.pi, normalize=False,
+                modelID=job_id,
+                main_seed=int(job_id_seed),
+                optimizer_name='adam',
+                optimizer_args={'learning_rate':step_size},
+                param_init=param_init, epochs=5, grad='autodiff', shuffle=True,
+                shuf_seed=int(job_id_seed), batch_size=1, early_stop=np.inf, shots=None, eps=1.e-7,
+                )
+# param_init will raise a warning but the seed is actually specified when we instantiate qrnn_model
+
+print('TRAINING INFO')
+print(TRAINING.info)
+print()
+
+t0 = time.time()
+result = TRAINING.fit(path='outputs/', save_object=True , save_hdf5=True , saveshuffle=False, checkpoint=3, verbose=1, saveparam=1, savegrad=1, savegradN=1, saveloss=False, savecost=True)
+t1 = time.time()
+
+#jax.wait_until_finished() # !!! activate only if using sbatch
+
+print('result')
+print(result)
+print(t1-t0)

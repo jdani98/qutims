@@ -214,7 +214,7 @@ class Trainer:
     def __init__(self,
                  network:QuantumRecurrentNet,
                  lossf:qurecnets.lossfs.lossfun,
-                 wout:Union[list,jnp.ndarray,int],
+                 nwout:int, #Union[list,jnp.ndarray,int]
                  datfile:str,
                  partitions:tuple=(0.70,0.15,0.15),
                  ddist_seed:int=0,
@@ -239,7 +239,7 @@ class Trainer:
         Args:
             network (qurecnets.networks.QuantumRecurrentNet): Quantum Recurrent Neural Network.
             lossf (qurecnets.lossfs.lossfun): Loss function used to compute gradients.
-            wout (Union[list,jax.numpy.ndarray,int]): List of output points to compute the loss.
+            nwout (int): List of output points to compute the loss.
             datfile (str): Path to the data file. Extensions allowed: TXT, CSV, DAT and NPY.
             partitions (tuple, optional): Tuple containing portions of data for training, validation, and testing. Defaults to (0.6, 0.2, None).
             ddist_seed (int, optional): Seed for random distribution of data into training  and validation sets.
@@ -273,13 +273,8 @@ class Trainer:
         self.network = network
         self.lossf = lossf
 
-        if type(wout) == int:
-            self.wout = jnp.arange(-wout,0, dtype=int)
-        elif type(wout) is list:
-            self.wout = jnp.array(wout, dtype=int)
-        else:
-            self.wout = wout
-        
+        self.nwout = nwout
+        self.wout = jnp.arange(-nwout,0, dtype=int)
 
         self.datfile = datfile
         assert partitions[0]+partitions[1] <= 1.0, "train_samples + val_samples must be less or equal than 1.0"
@@ -616,7 +611,7 @@ class Trainer:
             #                                                          If None, no distribution of gradient components is accomplished. 
             # client:Union[distributed.client.Client,None]=None
             path (str, optional): Path to SAVE hdf5, pkl and log files if saving is enabled. If directory it must end with '/'. Defaults to ''.
-            save_object (bool, optional): If True, saves the training object as a pickle file. Defaults to True.
+            save_object (bool, optional): If True, saves the training object as an orbax checkpoint directory. Defaults to True.
             save_hdf5 (bool, optional): If True, saves the training configuration as a hdf5 file. Defaults to True.
             saveshuffle (bool, optional): If True, saves the shuffle indices to a csv file. Defaults to False.
             loadshuffle (Union[jax.numpy.ndarray,list,None], optional): Load shuffle indices. Defaults to None.
@@ -650,7 +645,7 @@ class Trainer:
             
             hdf5_fname = path + 'tra' + self.modelID + runID_str + '.hdf5'
             logfname   = path + 'tra' + self.modelID + runID_str + '.log'
-            objfname   = path + 'tra' + self.modelID
+            objfname   = path + '.tra' + self.modelID
 
             hdf5_fname,logfname,objfname = get_unique_filenames([hdf5_fname,logfname,objfname])
 
@@ -730,7 +725,7 @@ class Trainer:
                 else:
                     indices = jnp.arange(Ntr)
 
-                batch_indices = [indices[i*self.batch_size:(i+1)*self.batch_size] for i in range(nbatches-1)] + [indices[(nbatches-1)*self.batch_size:]] # second term generates a batch with the last samples
+                batch_indices = [indices[i*self.batch_size:(i+1)*self.batch_size] for i in range(nbatches-1)] + [indices[(nbatches-1)*self.batch_size:]] # second term generates a batch with the last samples # TODO: warning when last batch is smaller
 
                 X_shuffled = seqcs_xin_tr[indices]
                 y_shuffled = seqcs_y_tr[indices]
@@ -814,13 +809,12 @@ class Trainer:
                 
                 # 1.3.4. Save checkpoint for recovering in case of failure
                 if self.current_epoch%checkpoint == 0 and jax.process_index() == 0:
-                    print('saving checkpoint')
                     ckptime = time.time_ns()
                     if save_hdf5:
                         save_dict_to_h5(hdf5_fname, {f'run/_vars_/checkpoint_time/{self.current_epoch}': ckptime})
                         
-                    self.save_ckp(objfname+'-ckp', self.current_epoch)
-                    if verbose and jax.process_index() == 0: logger.info(' Checkpoint saved at epoch %i' %self.current_epoch)
+                    self.save_ckp(objfname, self.current_epoch)
+                    if verbose: logger.info(' Checkpoint saved at epoch %i' %self.current_epoch)
 
             
             if verbose and epoch_in_loop==0:
@@ -842,10 +836,17 @@ class Trainer:
                 lastgrad_saver('epoch', self.current_epoch)
                 if verbose: logger.info("Last parameters and gradient saved in %s" %hdf5_fname)
 
-            # 1.5. SAVE FINAL TIME AND INCREASE THE RUN COUNTER
+            # 1.5. SAVE FINAL TIME, DELETE INTERMEDIATE CHECKPOINT AND INCREASE THE RUN COUNTER
             
             train_fintime = time.time_ns()
             if save_hdf5 and jax.process_index() == 0: save_dict_to_h5(hdf5_fname, {'run/_vars_/final_time': train_fintime})
+
+            if save_object and jax.process_index() == 0:
+                if save_hdf5:
+                    save_dict_to_h5(hdf5_fname, {f'run/_vars_/checkpoint_time/{self.current_epoch}': train_fintime})
+                    
+                self.save_ckp(objfname, self.current_epoch)
+                if verbose: logger.info(f' Object saved at the end of the training {self.current_epoch}/{self.epochs}')
 
             self.run_counter += 1
 
@@ -866,10 +867,11 @@ class Trainer:
                     self.opt_state,
                     self.current_epoch,
                     self.params,
+                    self.wout,
                     )
         aux_data = dict(network=self.network,
                         lossf=self.lossf,
-                        wout=self.wout,
+                        nwout=self.nwout,
                         datfile=self.datfile,
                         partitions=self.partitions,
                         ddist_seed=self.ddist_seed,
@@ -901,8 +903,8 @@ class Trainer:
 
     @classmethod
     def tree_unflatten(cls,aux_data,children):
-        run_counter,main_key,shuf_key,opt_state,current_epoch,params = children
-        init_args = ['network', 'lossf', 'wout', 'datfile', 'partitions', 'ddist_seed', 'norm_factor', 'normalize',
+        run_counter,main_key,shuf_key,opt_state,current_epoch,params,wout = children
+        init_args = ['network', 'lossf', 'nwout', 'datfile', 'partitions', 'ddist_seed', 'norm_factor', 'normalize',
                      'modelID', 'origID', 'main_seed', 'optimizer_name', 'optimizer_args', 'param_init', 'epochs', 'grad',
                      'shuffle', 'costf', 'shuf_seed', 'batch_size', 'early_stop', 'shots', 'eps']
         init_dict = {k:aux_data[k] for k in init_args}
@@ -911,6 +913,7 @@ class Trainer:
         obj.main_key=main_key
         obj.shuf_key=shuf_key
         obj.params = params
+        obj.wout = wout
         obj.info = aux_data.get('info')
         obj.train_samples = aux_data.get('train_samples')
         obj.val_samples = aux_data.get('val_samples')
@@ -918,101 +921,27 @@ class Trainer:
         obj.opt_state = opt_state
         obj.current_epoch = current_epoch
         return obj
-    
-#TODO: recuperador de run.
 
 
 
 
 @register_pytree_node_class
 class Model(Trainer):
-    pass
-
-
-#     def __init__(self, trainrunID:Union[str,None]=None,
-#                 testID:Union[str,None]=None,
-#                 select_param:str = 'best',
-#                 path:str='',
-#                 **kwargs,
-#                 ):
-#         """ Testing class.
-#             It can load a training instance from file or create a new testing one from parameters.
-#         Args:
-#             trainrunID (Union[str,None], optional): Identifier of the training instance to be loaded. If None, a new instance is created from parameters. Defaults to None.
-#             testID (Union[str,None], optional): Identifier for the testing instance. If None, the current time in nanoseconds is used. Defaults to None.
-#             select_param (str, optional): Selects which set of parameters to load from the training instance. 
-#                                           'best' loads the parameters that achieved the best validation score during training.
-#                                           'last' loads the parameters at the end of training. Defaults to 'best'.
-#             path (str, optional): Path to load the training files. Defaults to ''.
-#             **kwargs: Additional parameters to create a new testing instance if trainrunID is None.
-#         """
-        
-#         instance_time = time.time_ns()
-
-#         if trainrunID is not None:
-#             try:
-#                 with open(path + 'tra' + trainrunID + '.pkl', 'rb') as f:
-#                     loaded_training = pickle.load(f)
-#                 self.__dict__.update(loaded_training.__dict__)
-#                 self.__dict__.update(kwargs)
-
-#             except Exception as e:
-#                 print('Exception ', e)
-#                 print('Retry by hand')
-
-#             self.h5file = path + 'tra' + trainrunID + '.hdf5'
-
-
-#             with h5py.File(path + 'tra' + trainrunID + '.hdf5', 'r') as f:
-#                 if select_param == 'best':
-#                     self.sol_params = f['best_parameters']['params'][()]
-#                 elif select_param == 'last':
-#                     self.sol_params = f['last_parameters']['params'][()]
-#                 else:
-#                     raise ValueError("select_param must be 'best' or 'last'.")
-
-                
-
-#         else:
-#             self.model = kwargs.get('model')
-#             self.wout = kwargs.get('wout'); self.Nwout = len(self.wout)
-#             self.datfile = kwargs.get('datfile')
-#             partitions = kwargs.get('partitions', (0.6, 0.2, 0.2))
-#             self.train_samples, self.val_samples, self.test_samples = partitions
-#             assert self.train_samples + self.val_samples +self.test_samples <= 1.0, "train_samples and val_samples must sum to less than 1.0"
-#             self.ddist_seed = kwargs.get('ddist_seed')
-#             self.norm_factor = kwargs.get('norm_factor', np.pi/2.)
-#             self.normalize = kwargs.get('normalize', True)
-#             rng = kwargs.get('rng')
-#             if rng is not np.random.Generator:
-#                 self.rng = np.random.default_rng(rng)
-#             else:
-#                 self.rng = rng
-#             self.batch_size = kwargs.get('batch_size')
-#             self.costf = kwargs.get('costf')
-
-#             self.sol_params = kwargs.get('sol_params')
-        
-
-#         if testID is None:
-#             self.testID = str(instance_time)
-#         else:
-#             self.testID = testID
-        
-        
-
 
     @partial(jax.jit, static_argnums=(0))
-    def predict_on_batch(self, params, xin, wout, shots:Union[int,None]=None):
+    def predict_on_batch(self, params:Union[emcParameters, jnp.ndarray], xin:jnp.ndarray, wout:Union[list,jnp.ndarray], shots:Union[int,None]=None):
         """ Method to predict a batch of samples. Includes training, validation and test sets.
             Test set also includes sliding windows to cover all the points (timesteps).
 
         Args:
+            params (Union[emcParameters, jax.numpy.ndarray]): Set of trainable parameters.
+            xin (jax.numpy.ndarray): Input data with shape (nsamp,nT,nV).
+            wout (Union[list,jnp.ndarray], optional): List of outputs points (timesteps).
             shots (int, optional): Number of shots for simulated sampling noise. Defaults to None.
                                    If None, the number is defined in the constructor; else, the argument value is considered.
 
         Returns:
-            jax.numpy.array: Output data.
+            jax.numpy.array: Output data of shape (nsamp,len(wout)).
         """
 
         yb = jax.vmap(self.network.__call__, in_axes=(None,0,None))(params,xin,shots)[:,wout]
@@ -1021,13 +950,17 @@ class Model(Trainer):
 
 
 
-    def predict(self, trainedID, path='', shots:Union[int,None]=None, select_param='best'):
+    def predict(self, origID:Union[str,None]=None, path:str='', shots:Union[int,None]=None, select_param:str='best'):
         """ Method to predict FULL dataset. Includes training, validation and test sets.
             Test set also includes sliding windows to cover all the points (timesteps).
 
         Args:
-            shots (int, optional): Number of shots for simulated sampling noise. Defaults to None.
-                                   If None, the number is defined in the constructor; else, the argument value is considered.
+            origID (Union[str,None], optional): Original model ID. If the model was recovered, it is the original ID (origID). 
+                                                Else, it is both modelID and origID. If None, the constructor's value is taken. Defaults to None.
+            path (str, optional): Path to recover original files. (!) Even when the model was recovered, fill in if the path is not the current. Defaults to current path.
+            shots (Union[int,None], optional): Number of shots for simulated sampling noise. Defaults to None.
+                                               If None, the number is defined in the constructor; else, the argument value is considered.
+            select_param (str, optional): Select what set of parameters is taken as the solution, 'best' or 'last'. Defaults to 'best'.
 
         Returns:
             tuple: jax.numpy.array's of Output data. 
@@ -1037,20 +970,22 @@ class Model(Trainer):
                    SLIDED TEST: times_x_slided, times_y_slided, seqcs_xin_slided, seqcs_y_slided, yb_slided
         """
 
-        #try:
+        if isinstance(origID,type(None)):
+            origID = self.origID
+
+        if self.current_epoch < self.epochs and self.current_epoch < self.early_stop:
+            print(f'[WARNING] The training progress saved in HDF5 was {self.current_epoch}/{self.epochs}. Training might be stopped prematurely. Early stop was {self.early_stop}')
+
+
         if jax.process_index() == 0:
-            with h5py.File(path+'tra'+trainedID+'.hdf5') as f:
+            with h5py.File(path+'tra'+origID+'.hdf5') as f:
                 tr_samples = f['run/_vars_/tr_samples'][()]
                 val_samples = f['run/_vars_/val_samples'][()]
                 trval_choice=[tr_samples,val_samples]
                 if select_param=='last':
                     params = f['run/_vars_/last_parameters']['params'][()]
-                else:
+                if select_param=='best':
                     params = f['run/_vars_/best_parameters']['params'][()]
-        # except Exception as e:
-        #     print(e)
-        #     print('Generating tr_samples and val_samples with random number.')
-        #     trval_choice=None
         
         if jax.process_index() == 0:
             _, (times_x_tr, times_y_tr, seqcs_xin_tr, seqcs_y_tr,  times_x_val, times_y_val, seqcs_xin_val, seqcs_y_val) = \
@@ -1068,14 +1003,20 @@ class Model(Trainer):
 
 
 
-    def evaluate(self, trainedID, path='', costfs=None, shots:Union[int,None]=None, select_param='best'):
+    def evaluate(self, origID:Union[str,None]=None, path:str='', costfs:Union[tuple,list,None]=None, shots:Union[int,None]=None, select_param:str='best'):
         """ Method to compute scores on dataset.
 
         Args:
-            data (tuple): Tuple like Output of predict_dataset method.
+            origID (Union[str,None], optional): Original model ID. If the model was recovered, it is the original ID (origID). 
+                                    Else, it is both modelID and origID. If None, the constructor's value is taken. Defaults to None.
+            path (str, optional): Path to recover original files. (!) Even when the model was recovered, fill it if the path is not the current. Defaults to current path.
+            costfs (Union[tuple,list,None], optional): List of cost functions (type lossfun) to compute scores. Defaults to the main model's cost.
+            shots (Union[int,None], optional): Number of shots for simulated sampling noise. Defaults to None.
+                                   If None, the number is defined in the constructor; else, the argument value is considered.
+            select_param (str, optional): Select what set of parameters is taken as the solution, 'best' or 'last'. Defaults to 'best'.
 
         Returns:
-            dict: Scores on training, validation and test sets.
+            dict: Scores on training, validation and test sets. {costfun: {'tr': Etr, 'val': Eval, 'tst': Etst, 'tst_slided': Etst_slided} for costfun in costfs}
         """
 
         if costfs==None:
@@ -1084,7 +1025,7 @@ class Model(Trainer):
             costfs = [costfs]
 
         _, _, _, seqcs_y_tr, yb_tr, _, _, _, seqcs_y_val, yb_val, _, _, _, seqcs_y_tst, yb_tst, _, _, _, seqcs_y_slided, yb_slided = \
-        self.predict(trainedID, path=path, shots=shots, select_param=select_param)
+        self.predict(origID=origID, path=path, shots=shots, select_param=select_param)
 
         scores = {}
 
@@ -1099,9 +1040,20 @@ class Model(Trainer):
         return scores
     
 
-#    @classmethod
-#def recover(cls, modelID, path=''):
-def recover(origID, origpath='', newID=None, newpath=''):
+
+def recover(origID:str, origpath:str='', newID:Union[str,None]=None, newpath:str=''):
+    """ Method to compute scores on dataset.
+
+        Args:
+            origID (str, optional): ID of the model to recover.
+            origpath (str, optional): Path to recover original files. Defaults to current path.
+            newID (Union[str,None], optional): ID of clone. If None, it is ID+'r'. Defaults to None.
+            newpath (str, optional): Path to save the clone. Defaults to current path.
+
+        Returns:
+            qurecnets.modelling.Model: The recovered model object.
+        """
+
     if newID == None:
         newID = origID+'r'
     
@@ -1140,59 +1092,8 @@ def recover(origID, origpath='', newID=None, newpath=''):
         template = getattr(qurecnets.modelling, Model_class_)(network=network, lossf=lossf, costf=costf, modelID=newID, origID=origID, **Model_args_)
 
         #using checkpoint modern version
-        checkpointer = ocp.CheckpointManager(os.path.abspath(origpath+'tra'+origID+'-ckp'),item_names=('state',)) #, options=ocp.CheckpointManagerOptions(max_to_keep=1, create=True)
+        checkpointer = ocp.CheckpointManager(os.path.abspath(origpath+'.tra'+origID),item_names=('state',)) #, options=ocp.CheckpointManagerOptions(max_to_keep=1, create=True)
         latest_step = checkpointer.latest_step()
         model = checkpointer.restore(latest_step, args=ocp.args.Composite(state=ocp.args.StandardRestore(template)))['state']
 
     return model
-    
-    # except Exception as e:
-    #     print(e)
-
-
-
-def slide_window(nT:int,Nwout:int,times_x:np.ndarray,times_y:np.ndarray,seqcs_xin:np.ndarray,seqcs_y:np.ndarray):
-    """ Function to generate a sliding window over test data.
-    Args:
-        nT (int): Number of time steps in the QRNN model.
-        Nwout (int): Number of output time steps.
-        times_x (numpy.ndarray): Input time sequences. Shape (nsamples,nT)
-        times_y (numpy.ndarray): Target time sequences. Shape (nsamples,Nwout)
-        seqcs_xin (numpy.ndarray): Input data sequences. Shape (nsamples,nT,nE)
-        seqcs_y (numpy.ndarray): Target data sequences. Shape (nsamples,Nwout)
-    Returns:
-        tuple: Slided data sequences. Shape:
-               times_x_slided: (nslided,nT)
-               times_y_slided: (nslided,nT)
-               seqcs_xin_slided: (nslided,nT,nE)
-               seqcs_y_slided: (nslided,nT)
-    """
-    times_x_flat = times_x.flatten()
-    times_y_flat = times_y.flatten()
-    seqcs_xin_flat = seqcs_xin.reshape(-1, seqcs_xin.shape[-1])
-    seqcs_y_flat = seqcs_y.flatten()
-
-    nsamples = len(times_x_flat)//nT
-
-    times_x_slided = jnp.array([])
-    times_y_slided = jnp.array([])
-    seqcs_xin_slided = jnp.array([[]])
-    seqcs_y_slided = jnp.array([])
-
-    new_Nwout = jnp.gcd(nT,Nwout)
-    if new_Nwout != Nwout: print('[INFO] sliding_window adjusted Nwout from ', Nwout, ' to ', new_Nwout, ' because just GCD with nT=', nT, ' can fill all time steps.')
-    for partition in range(nT//new_Nwout):
-        times_x_slided = jnp.concatenate([times_x_slided, times_x_flat[partition*new_Nwout:-(nT-partition*new_Nwout)].reshape(nsamples,nT)])
-        times_y_slided = jnp.concatenate([times_y_slided, times_y_flat[partition*new_Nwout:-(nT-partition*new_Nwout)].reshape(nsamples,nT)])
-        seqcs_xin_slided = jnp.vstack([seqcs_xin_slided, seqcs_xin_flat[partition*new_Nwout:-(nT-partition*new_Nwout)].reshape(nsamples,nT, -1)])
-        seqcs_y_slided = jnp.concatenate([seqcs_y_slided, seqcs_y_flat[partition*new_Nwout:-(nT-partition*new_Nwout)].reshape(nsamples,nT)])
-    
-    return times_x_slided, times_y_slided, seqcs_xin_slided, seqcs_y_slided
-
-        
-                
-
-
-
-
-

@@ -86,7 +86,7 @@ TRAINING = Model(network=qrnn, lossf=lossf, costf=costf, wout=Nwout,
                 main_seed=int(job_id_seed),
                 optimizer_name='adam',
                 optimizer_args={'learning_rate':step_size},
-                param_init=param_init, epochs=5, grad='autodiff', shuffle=True,
+                param_init=param_init, epochs=10, grad='autodiff', shuffle=True,
                 shuf_seed=int(job_id_seed), batch_size=1, early_stop=jnp.inf, shots=None, eps=1.e-7,
                 )
 # param_init will raise a warning but the seed is actually specified when we instantiate qrnn_model
@@ -94,7 +94,7 @@ print(TRAINING.wout)
 print(TRAINING.info)
 
 t0 = time.time()
-result = TRAINING.fit(path='outputs/', save_object=True , save_hdf5=True , saveshuffle=False, checkpoint=jnp.inf, verbose=1, saveparam=1, savegrad=1, savegradN=1, saveloss=False, savecost=True)
+result = TRAINING.fit(path='outputs/', save_object=True , save_hdf5=True , saveshuffle=False, checkpoint=3, verbose=1, saveparam=1, savegrad=1, savegradN=1, saveloss=False, savecost=True)
 t1 = time.time()
 
 #jax.wait_until_finished()
@@ -112,9 +112,11 @@ t1 = time.time()
 print(scores)
 print(t1-t0)
 
-print('############')
+# print('############')
 
-# recovering = recover(origpath='outputs/', origID=job_id+'-1')
+recovering = recover(origpath='outputs/', origID=job_id+'-1')
+scorest = recovering.evaluate(job_id+'-1', path='outputs/', costfs=[mse(),rmse()])
+
 
 # t0 = time.time()
 # result = recovering.fit(path='outputs/', save_object=True , save_hdf5=True , saveshuffle=False, checkpoint=1, verbose=1, saveparam=1, savegrad=1, savegradN=1, saveloss=False, savecost=True)

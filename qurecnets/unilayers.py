@@ -175,27 +175,26 @@ class CZladder2p1(evolverUnitary):
     
 
 
-    def getRndParameters(self, par_rng: Union[int, jax.Array] = 0) -> jnp.ndarray:
+    def getRndParameters(self, par_key:jax.Array) -> jnp.ndarray:
         """Generate random parameters for the ansatz.
 
         Args:
-            par_rng (Union[int, np.random.Generator, None], optional): Random seed for reproducibility. Defaults to None.
+            par_key (jax.Array): Random key for reproducibility.
 
         Returns:
-            jax.numpy.ndarray: Randomly generated parameters for the ansatz.
+            jax.numpy.ndarray, jax.Array: Randomly generated parameters for the ansatz, Random key
         """
-        if not isinstance(par_rng, jax.Array): par_rng = jax.random.key(par_rng)
 
-        par_rng, key = jax.random.split(par_rng)
-        theta_inner = jax.random.uniform(key, (self.nL, self.nE + self.nM, 2))
-        par_rng, key = jax.random.split(par_rng)
-        theta_outl = jax.random.uniform(key, self.nE)
+        par_key, subkey = jax.random.split(par_key)
+        theta_inner = jax.random.uniform(subkey, (self.nL, self.nE + self.nM, 2))
+        par_key, subkey = jax.random.split(par_key)
+        theta_outl = jax.random.uniform(subkey, self.nE)
 
         theta_ur = jnp.zeros((self.nL+1,self.nE+self.nM,2))
         theta_ur = theta_ur.at[:self.nL,:,:].set(theta_inner)
         theta_ur = theta_ur.at[self.nL,:self.nE,0].set(theta_outl)
 
-        return theta_ur
+        return theta_ur, par_key
     
 
     def tree_flatten(self):
@@ -539,18 +538,18 @@ class encodeP2(encoderUnitary):
     
 
 
-    def getRndParameters(self, par_rng: Union[int, jax.Array] = 0) -> jnp.ndarray:
+    def getRndParameters(self, par_key:jax.Array) -> jnp.ndarray:
         """Generate random parameters for the ansatz.
 
         Args:
             rseed (Union[int, jax.numpy.random.Generator, None], optional): Random generator or seed for reproducibility. Defaults to None.
         Returns:
-            jax.numpy.ndarray: Randomly generated parameters for the ansatz.
+            jax.numpy.ndarray, jax.Array: Randomly generated parameters for the ansatz, Random key.
         """
-        if not isinstance(par_rng,jax.Array): par_rng = jax.random.key(par_rng)
-        par_rng, key = jax.random.split(par_rng)
 
-        return jax.random.uniform(key,(self.nx, self.nE, 2))
+        par_key, subkey = jax.random.split(par_key)
+
+        return jax.random.uniform(subkey,(self.nx, self.nE, 2)), par_key
     
 
     def tree_flatten(self):

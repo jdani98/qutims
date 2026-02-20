@@ -180,7 +180,7 @@ class PearsonsCorrelation(lossfun):
         if wout is list:
             wout_arr = jnp.array(wout, dtype=int)
 
-        Nwout = len(wout)
+        Nwout = len(wout_arr)
         ybm = jnp.mean(yb[wout_arr])
         ym = jnp.mean(y[wout_arr])
 
