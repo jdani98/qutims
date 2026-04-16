@@ -14,7 +14,7 @@ setup(
     license="GNU General Public License version 3",
     packages=find_packages(),
     install_requires=["jax>=0.6.2", "jaxlib>=0.6.2", "optax>=0.2.6", "orbax-checkpoint>=0.11.32", "h5py>=3.15.1", "numpy>=1.26.4"],
-    extra_requires={"viz": ["plotly", "kaleido"]},
+    extras_require={"viz": ["plotly", "kaleido", "pandas"],},
     entry_points={'console_scripts': ['vi5 = tools.vihdf5:main', 'plot-series = tools.plot_series:main', 'cost-curves = tools.cost_curves:main']} #TODO: add draw_circ
 )
 
@@ -26,3 +26,8 @@ setup(
 # > plotly_get_chrome
 # > conda env export > qutims-v0.4.0.yml
 # > mamba env create -f qutims-v0.4.0 -n qutims-v0.4.0 # for direct environment creation with all the packages
+
+# 20/02:
+# conda create -n qutims-v0.4.0
+# which pip
+# path/pip install -e ".[viz]"

@@ -101,20 +101,20 @@ def plot_series_from_data(fig, data, wout, norm_factor=np.pi, format={}, row=Non
     # train_sequences (naranja, dashed)
     for x, y in zip(times_x_tr,  seqcs_xin_tr):
         for yi in y.T:
-            fig.add_trace(go.Scatter(x=x, y=yi, mode='lines', name=r'$x_{(t)}$ (tra)', showlegend=False, **_FORMAT['tr']['x']), row=row, col=col)
+            fig.add_trace(go.Scatter(x=x, y=yi, mode='lines',  showlegend=False, **_FORMAT['tr']['x']), row=row, col=col)
         #fig.add_trace(go.Scatter(x=x, y=y, mode='lines', name=r'$x_{(t)}$ (tra)', showlegend=False, **_FORMAT['tr']['x']), row=row, col=col)
     fig.add_trace(go.Scatter(x=[None], y=[None], mode='lines', name=r'$x_{(t)}$ (tra)', visible=False, **_FORMAT['tr']['x']), row=row, col=col)
         
     # val_sequences (azul, dashed)
     for x, y in zip(times_x_val, seqcs_xin_val):
         for yi in y.T:
-            fig.add_trace(go.Scatter(x=x, y=yi, mode='lines', name=r'$x_{(t)}$ (val)', showlegend=False, **_FORMAT['val']['x']), row=row, col=col)
+            fig.add_trace(go.Scatter(x=x, y=yi, mode='lines',  showlegend=False, **_FORMAT['val']['x']), row=row, col=col)
     fig.add_trace(go.Scatter(x=[None], y=[None], mode='lines', name=r'$x_{(t)}$ (val)', visible=False, **_FORMAT['val']['x']), row=row, col=col)
         
     # test_sequences (verde, dashed)
     for x, y in zip(times_x_tst, seqcs_xin_tst):
         for yi in y.T:
-            fig.add_trace(go.Scatter(x=x, y=yi, mode='lines', name=r'$x_{(t)}$ (tst)', showlegend=False, **_FORMAT['tst']['x']), row=row, col=col)
+            fig.add_trace(go.Scatter(x=x, y=yi, mode='lines',  showlegend=False, **_FORMAT['tst']['x']), row=row, col=col)
     fig.add_trace(go.Scatter(x=[None], y=[None], mode='lines', name=r'$x_{(t)}$ (tst)', visible=False, **_FORMAT['tst']['x']), row=row, col=col)
         
     # # Agrega una traza invisible para la leyenda de x(t) (dashed)
@@ -129,45 +129,49 @@ def plot_series_from_data(fig, data, wout, norm_factor=np.pi, format={}, row=Non
 
     # train_tarseq (naranja, solid)
     for x, y in zip(times_y_tr, seqcs_y_tr):
-        fig.add_trace(go.Scatter(x=x, y=y, mode='lines', name=r'$y_{(t)}$ (tra)', showlegend=False, **_FORMAT['tr']['y']), row=row, col=col)
+        fig.add_trace(go.Scatter(x=x, y=y, mode='lines',  showlegend=False, **_FORMAT['tr']['y']), row=row, col=col)
     fig.add_trace(go.Scatter(x=[None], y=[None], mode='lines', name=r'$y_{(t)}$ (tra)', visible=False, **_FORMAT['tr']['y']), row=row, col=col)
         
     # val_tarseq (azul, solid)
     for x, y in zip(times_y_val, seqcs_y_val):
-        fig.add_trace(go.Scatter(x=x, y=y, mode='lines', name=r'$y_{(t)}$ (val)', showlegend=False, **_FORMAT['val']['y']), row=row, col=col)
+        fig.add_trace(go.Scatter(x=x, y=y, mode='lines',  showlegend=False, **_FORMAT['val']['y']), row=row, col=col)
     fig.add_trace(go.Scatter(x=[None], y=[None], mode='lines', name=r'$y_{(t)}$ (val)', visible=False, **_FORMAT['val']['y']), row=row, col=col)
     
     # filltest_tarseq (verde, solid)
     for x, y in zip(times_y_slided, seqcs_y_slided):
-        fig.add_trace(go.Scatter(x=x, y=y, mode='lines', name=r'$y_{(t)}$ (sld)', showlegend=False, **_FORMAT['slided']['y']), row=row, col=col)
+        fig.add_trace(go.Scatter(x=x, y=y, mode='lines',  showlegend=False, **_FORMAT['slided']['y']), row=row, col=col)
     fig.add_trace(go.Scatter(x=[None], y=[None], mode='lines', name=r'$y_{(t)}$ (sld)', visible=False, **_FORMAT['slided']['y']), row=row, col=col)
 
     # test_tarseq (verde, solid)
     for x, y in zip(times_y_tst, seqcs_y_tst):
-        fig.add_trace(go.Scatter(x=x, y=y, mode='lines', name=r'$y_{(t)}$ (tst)', showlegend=False, **_FORMAT['tst']['y']), row=row, col=col)
+        fig.add_trace(go.Scatter(x=x, y=y, mode='lines',  showlegend=False, **_FORMAT['tst']['y']), row=row, col=col)
     fig.add_trace(go.Scatter(x=[None], y=[None], mode='lines', name=r'$y_{(t)}$ (tst)', visible=False, **_FORMAT['tst']['y']), row=row, col=col)
         
 
 
     # train_outputs (red, dots)
-    for x, y in zip(times_y_tr, yb_tr[:,wout]):
-        fig.add_trace(go.Scatter(x=x, y=y, mode='markers', name=r'$\overline{y}_{(t)}$ (tra)', showlegend=False, **_FORMAT['tr']['yb']), row=row, col=col)
-    fig.add_trace(go.Scatter(x=[None], y=[None], mode='markers', name=r'$\overline{y}_{(t)}$ (tra)', visible=False, **_FORMAT['tr']['yb']), row=row, col=col)
+    # for x, y in zip(times_y_tr, yb_tr[:,wout]):
+    #     fig.add_trace(go.Scatter(x=x, y=y, mode='markers', name=r'$\overline{y}_{(t)}$ (tra)', showlegend=False, **_FORMAT['tr']['yb']), row=row, col=col)
+    # fig.add_trace(go.Scatter(x=[None], y=[None], mode='markers', name=r'$\overline{y}_{(t)}$ (tra)', visible=False, **_FORMAT['tr']['yb']), row=row, col=col)
+    fig.add_trace(go.Scatter(x=times_y_tr.flatten(), y=yb_tr[:,wout].flatten(), mode='markers', **_FORMAT['tr']['yb']), row=row, col=col)
 
     # val_outputs (blue, dots)
-    for x, y in zip(times_y_val, yb_val[:,wout]):
-        fig.add_trace(go.Scatter(x=x, y=y, mode='markers', name=r'$\overline{y}_{(t)}$ (val)', showlegend=False, **_FORMAT['val']['yb']), row=row, col=col)
-    fig.add_trace(go.Scatter(x=[None], y=[None], mode='markers', name=r'$\overline{y}_{(t)}$ (val)', visible=False, **_FORMAT['val']['yb']), row=row, col=col)
+    # for x, y in zip(times_y_val, yb_val[:,wout]):
+    #     fig.add_trace(go.Scatter(x=x, y=y, mode='markers', name=r'$\overline{y}_{(t)}$ (val)', showlegend=False, **_FORMAT['val']['yb']), row=row, col=col)
+    # fig.add_trace(go.Scatter(x=[None], y=[None], mode='markers', name=r'$\overline{y}_{(t)}$ (val)', visible=False, **_FORMAT['val']['yb']), row=row, col=col)
+    fig.add_trace(go.Scatter(x=times_y_val.flatten(), y=yb_val[:,wout].flatten(), mode='markers', **_FORMAT['val']['yb']), row=row, col=col)
 
     # filltest_outputs (goldenrod, dots)
-    for x, y in zip(times_y_slided, yb_slided[:,wout]):
-        fig.add_trace(go.Scatter(x=x, y=y, mode='markers', name=r'$\overline{y}_{(t)}$ (sld)', showlegend=False, **_FORMAT['slided']['yb']), row=row, col=col)
-    fig.add_trace(go.Scatter(x=[None], y=[None], mode='markers', name=r'$\overline{y}_{(t)}$ (tr)', visible=False, **_FORMAT['slided']['yb']), row=row, col=col)
+    # for x, y in zip(times_y_slided, yb_slided[:,wout]):
+    #     fig.add_trace(go.Scatter(x=x, y=y, mode='markers', name=r'$\overline{y}_{(t)}$ (sld)', showlegend=False, **_FORMAT['slided']['yb']), row=row, col=col)
+    # fig.add_trace(go.Scatter(x=[None], y=[None], mode='markers', name=r'$\overline{y}_{(t)}$ (sld)', visible=False, **_FORMAT['slided']['yb']), row=row, col=col)
+    fig.add_trace(go.Scatter(x=times_y_slided.flatten(), y=yb_slided[:,wout].flatten(), mode='markers', **_FORMAT['slided']['yb']), row=row, col=col)
 
     # test_outputs (darkgoldenrod, dots)
-    for x, y in zip(times_y_tst, yb_tst[:,wout]):
-        fig.add_trace(go.Scatter(x=x, y=y, mode='markers', name=r'$\overline{y}_{(t)}$ (tst)', showlegend=False, **_FORMAT['tst']['yb']), row=row, col=col)
-    fig.add_trace(go.Scatter(x=[None], y=[None], mode='markers', name=r'$\overline{y}_{(t)}$ (tst)', visible=False, **_FORMAT['tst']['yb']), row=row, col=col)
+    # for x, y in zip(times_y_tst, yb_tst[:,wout]):
+    #     fig.add_trace(go.Scatter(x=x, y=y, mode='markers', name=r'$\overline{y}_{(t)}$ (tst)', showlegend=False, **_FORMAT['tst']['yb']), row=row, col=col)
+    # fig.add_trace(go.Scatter(x=[None], y=[None], mode='markers', name=r'$\overline{y}_{(t)}$ (tst)', visible=False, **_FORMAT['tst']['yb']), row=row, col=col)
+    fig.add_trace(go.Scatter(x=times_y_tst.flatten(), y=yb_tst[:,wout].flatten(), mode='markers', **_FORMAT['tst']['yb']), row=row, col=col)
 
     return fig
 
@@ -191,13 +195,27 @@ def main():
     parser = argparse.ArgumentParser(description="Time series viewer. Run in login session.")
     parser.add_argument("-id", type=str, required=True, help="The model ID to recover and plot series and model results.")
     parser.add_argument("-p", "--path", type=str, required=False, help="Path where the model was saved.", default='')
+    parser.add_argument("--vis", action=argparse.BooleanOptionalAction, required=False, help="Open interactive viewer.", default=True)
+    parser.add_argument("--save", action=argparse.BooleanOptionalAction, required=False, help="Save image as png.", default=False)
     args = parser.parse_args()
     
     model = recover(origID=args.id, origpath=args.path, newID=None, newpath='')
+    nT = model.network.nT
 
+    print('Computing predictions...')
     predictions = model.predict(origID=None, path=args.path, shots=None, select_param='best')
     wout = model.wout
     norm_factor = model.norm_factor
+
+    (times_x_tr, times_y_tr, _, _, _, 
+    times_x_val, times_y_val, _, _, _, 
+    times_x_tst, times_y_tst, _, _, _, 
+    times_x_slided, times_y_slided, _, _, _) = predictions
+
+    total_timesteps = len(times_x_tr.flatten()) + len(times_x_val.flatten()) + len(times_x_tst.flatten())
+    xticks_separation = max(nT,total_timesteps//150)
+
+    print('Loading plot...')
 
     fig = go.Figure()
 
@@ -206,12 +224,16 @@ def main():
     # --- Configuración del Layout (Título y Ejes) ---
     fig.update_layout(
         width=2000,
-        height=250,
+        height=500,
         title=dict(text='Reference series and predictions', x=0.5),
-        xaxis=dict(title="time", range=[0,1000], tickmode='linear', dtick=20),
+        xaxis=dict(title="time", tickmode='linear', dtick=xticks_separation, rangemode="nonnegative"),
         yaxis=dict(range=[-1,1]),
         #yaxis_title="value",
-        hovermode="x unified" # better user experience with interactivity
+        #hovermode="x unified" # better user experience with interactivity
+        hovermode=False,
     )
 
-    fig.show() # Muestra la figura
+    if args.vis:
+        fig.show() # Muestra la figura
+    if args.save:
+        fig.write_image(f'tra{args.id}.png', scale=10)

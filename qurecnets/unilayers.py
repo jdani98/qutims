@@ -21,6 +21,82 @@ from qurecnets.qualgebra import Rx,Ry,Rz
 
 
 
+def get_cnot_ladder_perm(n):
+    """Generates the permutation indices for a CNOT ladder.
+    A CNOT ladder transforms a basis state |x₁, x₂, x₃, ..., xₙ⟩ into
+    |x₁, x₁ ⊕ x₂, x₁ ⊕ x₂ ⊕ x₃, ..., ⊕ⁿᵢ₌₁ xᵢ⟩, which contains the permutation of indices.
+    For example, CNOT(1,2): |0,1,2,3⟩ ↦ |0,1,3,2⟩
+                 CNOT(2,3) CNOT(1,2): |0,1,2,3,4,5,6,7⟩ ↦ |0,1,3,2,7,6,4,5⟩
+    Since the ladder is multiplied by another operator, CNOT_ladder · U, the permutations act on the rows.
+    Then, the transformation is U ↦ U[perm_indices,:] (this step is not done in this function).
+    perm_indices tells us what row of the original operator must be placed at the current position.
+    Example: in the second map, 4 ↦ 7. row 4 must be in row 7 now. Thus, perm_indices[7] = 4.
+             in the second map, perm_indices = [0,1,3,2,6,7,5,4].
+    """
+    indices = jnp.arange(2**n, dtype=jnp.int32)
+    
+    # We need to extract bits from MSB to LSB
+    # Bit positions: n-1, n-2, ..., 0
+    bit_positions = jnp.arange(n - 1, -1, -1)
+    
+    def body_fun(carry_xor, pos):
+        # Extract the bit at the current position
+        current_bit = (indices >> pos) & 1
+        # Compute the cumulative XOR (the ladder effect)
+        new_xor = carry_xor ^ current_bit
+        return new_xor, new_xor
+    
+    # carry_xor starts at 0, iterate through bit positions
+    _, ladder_bits = jax.lax.scan(body_fun, jnp.zeros_like(indices), bit_positions)
+    
+    # Reconstruct the integer indices from the transformed bits
+    # ladder_bits has shape (n, 2**n)
+    powers_of_2 = 2**bit_positions
+    # Sum(bits * 2^pos)
+    permutation = jnp.sum(ladder_bits * powers_of_2[:, jnp.newaxis], axis=0)
+
+    # The permutation list gives us the transformation of the corresponding index
+    # However, we want the indices that we take from the original operator and place in the actual place
+    # We have to transformation the function with argsort:
+    perm_indices = jnp.argsort(permutation)  # This gets the indices that would sort the permutation array
+    return perm_indices
+
+
+
+
+def get_cnot_etom_perm(nA,nB):
+    """Generates the permutation indices for the "E to M" CNOT layer.
+    This layer acts as a multicontrolled-X⊗ⁿᴮ, where the multicontrol is the same as the parity of first nA bits.
+    Then, for each index, this function first takes the parity of first nA bits, and then it applies X⊗ⁿᴮ over the
+    remaining bits if the parity is one and does nothing if it is zero.
+    """
+    n = nA + nB
+    indices = jnp.arange(2**n, dtype=jnp.int32)
+
+    mask = (1<<nB) - 1
+    
+    def reduced_parity(x):
+        y = x >> (n-nA)
+        # this works for 32-bit integers
+        y ^= y >> 16
+        y ^= y >> 8
+        y ^= y >> 4
+        y ^= y >> 2
+        y ^= y >> 1
+        # The result is in the last bit (LSB)
+        return y & 1
+    
+    def apply_multictrlmultixor(x):
+        control_match = reduced_parity(x)
+        return x ^ (control_match*mask)
+
+    # We do not need the inverse transformation as in get_cnot_ladder_perm, because the transformation is symmetricl, so we can directly return the transformed indices.
+    
+    return jax.vmap(apply_multictrlmultixor)(indices)
+
+
+
+
 class encoderUnitary:
     def __init__(self,nE:int):
         self.nE = nE
@@ -280,165 +356,378 @@ class CZladder2p1(evolverUnitary):
     #     return sequence
 
 
-# deprecated:
-# class CZme3(evolverUnitary):
 
-#     def __init__(self, nE:int, nM:int, nL:int=1):
-#         """Class constructor for the CZladder2p1 ansatz.
 
-#         Args:
-#             nE (int): Number of qubits in register E (Exchange).
-#             nM (int): Number of qubits in register M (Memory).
-#             nL (int): Number of layers in the ansatz.
-#         """
-#         super().__init__(nE, nM)
-#         self.nL = nL
-#         self.Nparams = 3*(self.nE+self.nM)*self.nL + 3*self.nE
-#         #self.info = {'name': 'CZme3', 'nL': self.nL, 'Nparams': self.Nparams}
-#         #local_vars = locals()
-#         ATTRS = {'nE': nE, 'nM': nM, 'nL': nL}
-#         self.info |= {'class': self.__class__.__name__, 'attrs': ATTRS}
+@register_pytree_node_class
+class CZme3(evolverUnitary):
 
-    
-#     def __call__(self, theta:Union[np.ndarray,list],tensor:bool=True):
-#         """Multilayer high-entanglement (Multi-Entangled) ansatz. Rotation gates are 3-parameters groups |Rx|-|Rz|-|Rx|.
-#         A layer consists of rotations and controlled-Z (CZ) gates, entangling every qubit in reg. E with every qubit in reg. M.
-#         A final layer of rotations is applied on reg. E qubits before measurement.
-#         This class must be inherited by or with emc.emulator class.
+    def __init__(self, nE:int, nM:int, nL:int=1):
+        """Class constructor for the CZme3 ansatz.
 
-#         Args:
-#             thetas (numpy.array or list): trainable parameters. Order: parameters fill the groups |Rx|-|Rz|-|Rx| in order, first the Rx, then the Rz and then the second Rx. Then, the qubits from above.
-#                                           Finally, they fill the layers in order. First 'encode_Nparams' are not used here but are reserved for encoding.
-#             tensor (bool): return tensor or matrix representation of evolver operator U. Defaults to True, meaning that the output shape is (nE,nM,nE,nM).
-                                          
-#         Returns:
-#             numpy.array: 4-rank (or 2-rank) tensor operator for evolution of the quantum state.
-#         """
-#         theta_inner, theta_outl = theta
-
-#         def U3(sub_thetas):
-#             # 3-parameter rotation operator
-#             Uo = Rx(sub_thetas[2])@Rz(sub_thetas[1])@Rx(sub_thetas[0])
-#             return Uo
+        Args:
+            nE (int): Number of qubits in register E (Exchange).
+            nM (int): Number of qubits in register M (Memory).
+            nL (int): Number of layers in the ansatz.
+        """
         
-#         # Ansatz-W-generator. Description: se dm.py.
-#         sign0 = [+1,-1]
-#         signB = [+1,-1]
-#         for i in range(self.nM-1):
-#             signB = np.kron(signB,sign0)
-#         signA = [+1,-1]
-#         for i in range(self.nE-1):
-#             signA = np.kron(signA,sign0)
-#         idenB = np.array([+1 for i in range(self.NM)])
-#         signsB = [idenB,signB]
-#         boolsA = np.array([int((1-signi)/2) for signi in signA])
-#         csign = np.array([])
-#         for it in boolsA:
-#             csign = np.concatenate((csign,signsB[it]))
-#         # // Create operator to apply over all qubits as first layer
-#         Uab  = np.array([[1]])
-#         for i in range(self.nE):
-#             Uab = np.kron(Uab,U3(theta_inner[0][i]))
-#         for i in range(self.nE,self.nE+self.nM):
-#             Uab = np.kron(Uab,U3(theta_inner[0][i]))
-#         Uabcx = []
-#         for csigni,row in zip(csign,Uab):
-#             Uabcx += [csigni*row]
-#         Ut = np.array(Uabcx)
-#         # // Loop to apply full operator as many times as nlayers. Parameters are different for each
-#         for li in range(1,self.nL):
-#             Uab  = np.array([[1]])
-#             for i in range(self.nE):
-#                 Uab = np.kron(Uab,U3(theta_inner[li][i]))
-#             for i in range(self.nE,self.nE+self.nM):
-#                 Uab = np.kron(Uab,U3(theta_inner[li][i]))
-#             Uabcx = []
-#             for csigni,row in zip(csign,Uab):
-#                 Uabcx += [csigni*row]
-#             Ut = np.dot(Uabcx, Ut)
-#         # // Applying 3-parameter rotations over regA before measurement
-#         InB = np.diag([1. for i in range(self.NM)])
-#         Ua  = np.array([[1]])
-#         for i in range(self.nE):
-#             Ua = np.kron(Ua,U3(theta_outl[i]))
-#         Uf  = np.kron(Ua,InB)
-#         Ut  = np.dot(Uf,Ut)
+        super().__init__(nE, nM)
 
-#         if tensor:
-#             return np.array([[Ut[self.NM*i:self.NM*(i+1),self.NM*j:self.NM*(j+1)] for i in range(self.NE)] for j in range(self.NE)]) # U divided!
-#         else:
-#             return Ut
-    
+        ARGS = dict(locals())
+        ARGS.pop('self', None)
+        ARGS.pop('__class__', None)
 
+        self.nL = nL
 
-#     def array_to_evolverParameters(self, theta: Union[list, np.ndarray]) -> list:
-#         """Convert a list or numpy array of parameters to the format required by the __call__ method.
+        self.Nparams = 3*((self.nE+self.nM)*self.nL + self.nE)
+        #self.info = {'name': 'CZladder2p1', 'nL': self.nL, 'Nparams': self.Nparams}
 
-#         Args:
-#             theta (list or np.ndarray): Flat list or numpy array of parameters.
-
-#         Returns:
-#             tuple: A tuple containing two lists: inner parameters and outer parameters.
-#         """
-#         if isinstance(theta, list):
-#             theta = np.array(theta)
+        # Prepare multi-entanglement diagonal operator
+        sign0 = jnp.array([+1,-1], dtype=int)
+        signB = reduce(jnp.kron, [sign0]*self.nM)
+        signA = reduce(jnp.kron, [sign0]*self.nE)
+        idenB = jnp.ones(self.NM, dtype=int)
+        signsB = jnp.vstack((idenB,signB))
+        boolsA = jnp.array((1-signA)/2, dtype=int)
+        csign = jnp.concatenate([signsB[it] for it in boolsA])
         
-#         theta_inner = theta[:self.Nparams - 3.*self.nE].reshape(self.nL, self.nE + self.nM, 3)
-#         theta_outl  = theta[self.Nparams - 3.*self.nE:]
-
-#         return [theta_inner, theta_outl]
-
-
-
-#     def evolverParameters_to_array(self, theta: list) -> np.ndarray:
-#         """Convert an object with the format required by the __call__ method to a numpy array.
-
-#         Args:
-#             theta (list or np.ndarray): Flat list or numpy array of parameters.
-
-#         Returns:
-#             tuple: A tuple containing two lists: inner parameters and outer parameters.
-#         """
-
-#         inner_params, outer_params = theta
-#         return np.concatenate([np.concatenate(inner_params).flatten(), outer_params.flatten()])
+        self.csign = jnp.array(csign, dtype=jnp.complex64)
+        
+        #ATTRS = {'nE': nE, 'nM': nM, 'nL': nL}
+        
+        self.info |= {'_class_': self.__class__.__name__, '_args_': ARGS}
     
 
 
-#     def getRndParameters(self, par_rng: Union[int, np.random.Generator, None] = None) -> list:
-#         """Generate random parameters for the ansatz.
+    def __call__(self,theta:jnp.ndarray,tensor:bool=True):
+        """Multilayer high-entanglement (Multi-Entangled) ansatz. Rotation gates are 3-parameters groups |Rx|-|Rz|-|Rx|.
+           A layer consists of rotations and controlled-Z (CZ) gates, entangling every qubit in reg. E with every qubit in reg. M.
+           A final layer of rotations is applied on reg. E qubits before measurement.
 
-#         Args:
-#             par_rng (Union[int, np.random.Generator, None], optional): Random generator or seed for reproducibility. Defaults to None.
+        Args:
+            theta (jax.numpy.ndarray): trainable parameters. Order: parameters fill the groups |Rx|-|Rz|-|Rx| in order. Then, the qubits from above.
+                                       Finally, they fill the layers in order.
+                                       Accepts both flattened and unravelled form. If flattened, length must be 3*(nL*(nE+nM)+nE), else, shape must be (nL+1,nE+nM,3) and 
+                                       elements [nL,nE:,:] are not involved in gradient computation.
+            tensor (bool): return tensor or matrix representation of evolver operator U. Defaults to True, meaning that the output shape is (nE,nM,nE,nM).
 
-#         Returns:
-#             list: Randomly generated parameters for the ansatz.
-#         """
-#         if par_rng is not np.random.Generator: par_rng = np.random.default_rng(par_rng)
+        Returns:
+            jax.numpy.ndarray: 4-rank (or 2-rank) tensor operator for evolution of the quantum state.
+        """
 
-#         theta_inner = par_rng.random((self.nL, self.nE + self.nM, 3))
-#         theta_outl = par_rng.random((self.nE, 3))
+        theta_ur = jnp.zeros((self.nL+1,self.nE+self.nM,3)) # theta_unravelled
 
-#         return [theta_inner, theta_outl]  # TODO: parse to array and fill empties with None or NaN
+        if theta.ndim == 1:
+            theta_ur = theta_ur.at[:self.nL,:,:].set(theta[:-3*self.nE].reshape((self.nL,self.nE+self.nM,3)))
+            theta_ur = theta_ur.at[self.nL,:self.nE,:].set(theta[-3*self.nE:].reshape((self.nE,3)))
+        #theta_inner, theta_outl = theta
+        else:
+            theta_ur = theta
+
+        def U3(sub_thetas):
+            # 2-parameter rotation operator
+            Uo = Rx(sub_thetas[2])@Rz(sub_thetas[1])@Rx(sub_thetas[0])
+            return Uo
+
+        def make_layer_op(layer_params):
+            #@Gemini Parallelize U2 creation over all qubits at once
+            gates = jax.vmap(U3)(layer_params)
+            # Combine all 2x2 gates into the full operator via Kronecker product
+            # reduce is efficient here because we assume n is small (<20)
+            return reduce(jnp.kron, gates)
+        
+        # Process LAYER 0 (initial)
+        Uem = make_layer_op(theta_ur[0])
+        Ut = self.csign[:,None]*Uem #By default, an array of shape (N,) will try to broadcast across the last dimension (the columns). To force it to multiply across the rows, you need to change csign to a column vector with shape (N, 1).
+
+        # Process LAYERS from 1 to nL
+        # We use lax.scan for efficiency, carrying 'Ut' through the layers
+        def scan_body(carry_Ut, layer_params):
+            U_layer = make_layer_op(layer_params)
+            U_entangled = self.csign[:,None] * U_layer
+            new_Ut = jnp.dot(U_entangled, carry_Ut)
+            return new_Ut, None
+        
+        if self.nL > 1:
+            # Iterate over theta_ur from index 1 to -1
+            Ut, _ = jax.lax.scan(scan_body, Ut, theta_ur[1:-1])
+        
+        # Rotations pre-measurement
+        gatese = jax.vmap(U3)(theta_ur[self.nL,:self.nE,:])
+        Ue = reduce(jnp.kron,gatese)
+
+        # Kronecker with Identity for Reg M
+        Uf = jnp.kron(Ue, jnp.eye(self.NM))
+
+        # Final Operator
+        Ut = jnp.dot(Uf, Ut)
+
+        if not tensor:
+            return Ut
+
+        return Ut.reshape(self.NE, self.NM, self.NE, self.NM).transpose(2,0,1,3)
     
 
 
-#     def getShiftedParameters(self, theta: np.ndarray, ish: int, shift: float) -> list:
-#         """Get shifted parameters for the evolver unitary, when a single index is given and theta is in the emcParameter format.
+    def array_to_evolverParameters(self, theta: jnp.ndarray) -> jnp.ndarray:
+        """Convert a numpy flat array of parameters to the format required by the __call__ method.
 
-#         Args:
-#             theta (Union[list, np.ndarray]): Parameters to be shifted.
-#             ish (int): Index of the parameter to be shifted.
-#             shift (float): Shift value.
+        Args:
+            theta (jax.numpy.ndarray): Flat list or numpy array of parameters.
+        Returns:
+            jax.numpy.ndarray: A tuple containing two lists: inner parameters and outer parameters.
+        """
 
-#         Returns:
-#             np.ndarray: Shifted parameters.
-#         """
-#         layer_index = ish//(3*(self.nE+self.nM))
-#         qubit_index = (ish%(3*(self.nE+self.nM)))//3
-#         group_index = qubit_index % 3
-#         theta_shifted = theta[layer_index][qubit_index][group_index] + shift
-#         return theta_shifted
+        theta_ur = jnp.zeros((self.nL+1,self.nE+self.nM,3))
+        theta_ur = theta_ur.at[:self.nL,:,:].set(theta[:-3*self.nE].reshape(self.nL,self.nE+self.nM,3))
+
+        theta_ur = theta_ur.at[self.nL,:self.nE,:].set(theta[-3*self.nE:].reshape((self.nE,3)))
+
+        return theta_ur
+
+
+
+    def evolverParameters_to_array(self, theta: jnp.ndarray) -> jnp.ndarray:
+        """Convert an object with the format required by the __call__ method to a numpy flat array.
+
+        Args:
+            theta (list or np.ndarray): Flat list or numpy array of parameters.
+
+        Returns:
+            tuple: A tuple containing two lists: inner parameters and outer parameters.
+        """
+
+        return jnp.concatenate([theta[:self.nL,:,:].flatten(),theta[self.nL,:self.nE,:].flatten()])
+    
+
+
+    def getRndParameters(self, par_key:jax.Array) -> jnp.ndarray:
+        """Generate random parameters for the ansatz.
+
+        Args:
+            par_key (jax.Array): Random key for reproducibility.
+
+        Returns:
+            jax.numpy.ndarray, jax.Array: Randomly generated parameters for the ansatz, Random key
+        """
+
+        par_key, subkey = jax.random.split(par_key)
+        theta_inner = jax.random.uniform(subkey, (self.nL, self.nE + self.nM, 3))
+        par_key, subkey = jax.random.split(par_key)
+        theta_outl = jax.random.uniform(subkey, (self.nE,3))
+
+        theta_ur = jnp.zeros((self.nL+1,self.nE+self.nM,3))
+        theta_ur = theta_ur.at[:self.nL,:,:].set(theta_inner)
+        theta_ur = theta_ur.at[self.nL,:self.nE,:].set(theta_outl)
+
+        return theta_ur, par_key
+    
+
+    def tree_flatten(self):
+        children = (self.NE,self.NM,self.Nparams,self.csign,self.info,)
+        aux_data = (self.nE,self.nM,self.nL,)
+        return (children,aux_data)
+    
+    @classmethod
+    def tree_unflatten(cls,aux_data,children):
+        NE,NM,Nparams,csign,info = children
+        obj = cls(*aux_data)
+        obj.NE=NE
+        obj.NM=NM
+        obj.Nparams=Nparams
+        obj.csign=csign
+        obj.info=info
+        return obj
+
+
+
+
+@register_pytree_node_class
+class RealAmplitudes(evolverUnitary):
+
+    def __init__(self, nE:int, nM:int, nL:int, entanglement:str='linear'):
+        """Class constructor for the RealAmplitudes ansatz. Origin: qiskit.circuit.library.RealAmplitudes (deprecated in v2.0 - see real_amplitudes).
+        
+        Args:
+            nE (int): Number of qubits in register E (Exchange).
+            nM (int): Number of qubits in register M (Memory).
+            nL (int): Number of rotation+entanglement layers in ansatz. The actual number is nL+1, the last one acting only on register E.
+            entanglement (str): (NEW in this version) Specifies the entanglement structure. Can be: 
+                                * 'full' -> Not Available.
+                                * 'etom' -> (E to M) entangles all qubits in E with all in M, but no intra-register entanglement
+                                * 'linear' -> ladder from top to bottom
+                                * 'reverse_linear' -> Not Available.
+                                * 'circular' -> Not Available.
+                                * 'sca' -> Not Available.
+        """
+
+        super().__init__(nE, nM)
+
+        ARGS = dict(locals())
+        ARGS.pop('self', None)
+        ARGS.pop('__class__', None)
+
+        self.nL = nL
+        self.entanglement = entanglement
+
+        self.Nparams = (self.nE+self.nM)*self.nL + self.nE
+        #self.info = {'name': 'CZladder2p1', 'nL': self.nL, 'Nparams': self.Nparams}
+
+        if self.entanglement == 'full':
+            raise ValueError('full entanglement is not available in the current version.')
+        elif self.entanglement == 'etom':
+            self.cperm = get_cnot_etom_perm(self.nE,self.nM)
+        elif self.entanglement == 'linear':
+            self.cperm = get_cnot_ladder_perm(self.nE+self.nM)
+        elif self.entanglement == 'reverse_linear':
+            raise ValueError('reverse_linear is not available in the current version.')
+        elif self.entanglement == 'circular':
+            raise ValueError('circular entanglement is not available in the current version.')
+        elif self.entanglement == 'sca':
+            raise ValueError('sca entanglement is not available in the current version.')
+        else:
+            raise ValueError('Invalid entanglement structure specified. Must be one of: full, etom, linear, reverse_linear, circular, sca.')
+        
+        #ATTRS = {'nE': nE, 'nM': nM, 'nL': nL}
+        
+        self.info |= {'_class_': self.__class__.__name__, '_args_': ARGS}
+
+
+
+    def __call__(self,theta:jnp.ndarray,tensor:bool=True):
+        """RealAmplitudes ansatz. Rotation gates are Ry, which do not have complex components.
+           A layer consists of rotations and controlled-NOT (CNOT) gates, entangling every qubit in reg. E with every qubit in reg. M with the structure
+           specified by the 'entanglement' argument in the class' constructor.
+           A final layer of rotations is applied on reg. E qubits before measurement.
+
+        Args:
+            theta (jax.numpy.ndarray): trainable parameters. Order: parameters fill the qubits from above. Then, they fill the layers in order.
+                                       Accepts both flattened and unravelled form. If flattened, length must be nL*(nE+nM)+nE, else, shape must be (nL+1,nE+nM) and 
+                                       elements [nL,nE:] are not involved in gradient computation.
+            tensor (bool): return tensor or matrix representation of evolver operator U. Defaults to True, meaning that the output shape is (nE,nM,nE,nM).
+
+        Returns:
+            jax.numpy.ndarray: 4-rank (or 2-rank) tensor operator for evolution of the quantum state.
+        """
+
+        theta_ur = jnp.zeros((self.nL+1,self.nE+self.nM)) # theta_unravelled
+
+        if theta.ndim == 1:
+            theta_ur = theta_ur.at[:self.nL,:].set(theta[:-self.nE].reshape((self.nL,self.nE+self.nM)))
+            theta_ur = theta_ur.at[self.nL,:self.nE].set(theta[-self.nE:])
+        #theta_inner, theta_outl = theta
+        else:
+            theta_ur = theta
+
+        def make_layer_op(layer_params):
+            #@Gemini Parallelize U2 creation over all qubits at once
+            gates = jax.vmap(Ry)(layer_params)
+            # Combine all 2x2 gates into the full operator via Kronecker product
+            # reduce is efficient here because we assume n is small (<20)
+            return reduce(jnp.kron, gates)
+        
+        # Process LAYER 0 (initial)
+        Uem = make_layer_op(theta_ur[0])
+        Ut = Uem[self.cperm,:] # the action of CNOTs are permutations of row indices
+
+        # Process LAYERS from 1 to nL
+        # We use lax.scan for efficiency, carrying 'Ut' through the layers
+        def scan_body(carry_Ut, layer_params):
+            U_layer = make_layer_op(layer_params)
+            U_entangled = U_layer[self.cperm,:]
+            new_Ut = jnp.dot(U_entangled, carry_Ut)
+            return new_Ut, None
+        
+        if self.nL > 1:
+            # Iterate over theta_ur from index 1 to -1
+            Ut, _ = jax.lax.scan(scan_body, Ut, theta_ur[1:-1])
+        
+        # Rotations pre-measurement
+        gatese = jax.vmap(Ry)(theta_ur[self.nL,:self.nE])
+        Ue = reduce(jnp.kron,gatese)
+
+        # Kronecker with Identity for Reg M
+        Uf = jnp.kron(Ue, jnp.eye(self.NM))
+
+        # Final Operator
+        Ut = jnp.dot(Uf, Ut)
+
+        if not tensor:
+            return Ut
+
+        return Ut.reshape(self.NE, self.NM, self.NE, self.NM).transpose(2,0,1,3)
+    
+
+
+    def array_to_evolverParameters(self, theta: jnp.ndarray) -> jnp.ndarray:
+        """Convert a numpy flat array of parameters to the format required by the __call__ method.
+
+        Args:
+            theta (jax.numpy.ndarray): Flat list or numpy array of parameters.
+        Returns:
+            jax.numpy.ndarray: A tuple containing two lists: inner parameters and outer parameters.
+        """
+
+        theta_ur = jnp.zeros((self.nL+1,self.nE+self.nM))
+        theta_ur = theta_ur.at[:self.nL,:].set(theta[:-self.nE].reshape(self.nL,self.nE+self.nM))
+
+        theta_ur = theta_ur.at[self.nL,:self.nE].set(theta[-self.nE:])
+
+        return theta_ur
+
+
+
+    def evolverParameters_to_array(self, theta: jnp.ndarray) -> jnp.ndarray:
+        """Convert an object with the format required by the __call__ method to a numpy flat array.
+
+        Args:
+            theta (list or np.ndarray): Flat list or numpy array of parameters.
+
+        Returns:
+            tuple: A tuple containing two lists: inner parameters and outer parameters.
+        """
+
+        return jnp.concatenate([theta[:self.nL,:].flatten(),theta[self.nL,:self.nE].flatten()])
+    
+
+
+    def getRndParameters(self, par_key:jax.Array) -> jnp.ndarray:
+        """Generate random parameters for the ansatz.
+
+        Args:
+            par_key (jax.Array): Random key for reproducibility.
+
+        Returns:
+            jax.numpy.ndarray, jax.Array: Randomly generated parameters for the ansatz, Random key
+        """
+
+        par_key, subkey = jax.random.split(par_key)
+        theta_inner = jax.random.uniform(subkey, (self.nL, self.nE + self.nM))
+        par_key, subkey = jax.random.split(par_key)
+        theta_outl = jax.random.uniform(subkey, (self.nE))
+
+        theta_ur = jnp.zeros((self.nL+1,self.nE+self.nM))
+        theta_ur = theta_ur.at[:self.nL,:].set(theta_inner)
+        theta_ur = theta_ur.at[self.nL,:self.nE].set(theta_outl)
+
+        return theta_ur, par_key
+    
+
+    def tree_flatten(self):
+        children = (self.NE,self.NM,self.Nparams,self.cperm,self.info,)
+        aux_data = (self.nE,self.nM,self.nL,self.entanglement)
+        return (children,aux_data)
+    
+    @classmethod
+    def tree_unflatten(cls,aux_data,children):
+        NE,NM,Nparams,cperm,info = children
+        obj = cls(*aux_data)
+        obj.NE=NE
+        obj.NM=NM
+        obj.Nparams=Nparams
+        obj.cperm=cperm
+        obj.info=info
+        return obj
+
 
 
 
@@ -630,120 +919,128 @@ class encodeP2(encoderUnitary):
 
 
 
-#deprecated:
-# class encodeP3(encoderUnitary):
 
-#     def __init__(self, nE:int, nx:int=0):
-#         """Class constructor for the CZladder2p1 ansatz.
+@register_pytree_node_class
+class encodeP3(encoderUnitary):
 
-#         Args:
-#             nE (int): Number of qubits in register E (Exchange).
-#             nM (int): Number of qubits in register M (Memory).
-#             nx (int): Data re-uploading order for each variable. Default is 0, meaning no re-uploading.
-#         """
-#         super().__init__(nE)
-#         self.nx = nx
-#         self.Nparams = 3*self.nE*self.nx
-#         #self.info = {'name': 'encodeP3', 'nx': self.nx, 'Nparams': self.Nparams}
-#         #self.__info__ = {'class': str(self.__class__), **self.__dict__}
-#         #local_vars = locals()
-#         ATTRS = {'nE': nE, 'nx': nx}
-#         self.info |= {'class': self.__class__.__name__, 'attrs': ATTRS}
+    def __init__(self, nE:int, nx:int=0):
+        """Class constructor for the CZladder2p1 ansatz.
 
-    
-#     def __call__(self,xt:np.ndarray,theta:Union[np.ndarray, list]):
-#         """Encoding ansatz V(xt), with data re-uploading. Each variable is encoded in a qubit, without entanglement.
-#         Rotations are 3-parameters groups |Rx|-|Rz|-|Rx|.
-#         This class must be inherited by or with emc.emulator class.
+        Args:
+            nE (int): Number of qubits in register E (Exchange).
+            nx (int): Data re-uploading order for each variable. Default is 0, meaning no re-uploading.
+        """
+        super().__init__(nE)
+        self.nx = nx
+        self.Nparams = 3*self.nE*self.nx
+        ARGS = dict(locals())
+        ARGS.pop('self', None)
+        ARGS.pop('__class__', None)
 
-#         Args:
-#             xt (numpy.array): x_(t) data. 2-rank tensor with shape (nT,nE)
-#             theta (array): Trainable parameters (all). Order: parameters fill the groups in order, and then by columns acting on different qubits. Finally, layers of data re-uploading.
-
-#         Returns
-#             sA (numpy.array): Encoded statevector.
-
-#         """
-
-#         def U3(sub_thetas):
-#             # 3-parameter rotation operator
-#             Uo = Rx(sub_thetas[2])@Rz(sub_thetas[1])@Rx(sub_thetas[0])
-#             return Uo
+        self.info |= {'_class_': self.__class__.__name__, '_args_': ARGS}
         
-#         sA = [1.]
-#         for j,xj in enumerate(xt):
-#             encgat = Ry(xj) # encoding gate
-#             Uin = np.copy(encgat)
-#             for repi in range(self.nx):
-#                 Uin = encgat@U3(theta[repi][j])@Uin
-#             sAj = [Uin[0][0],Uin[1][0]] # initial state of qubit j - regA
-#             sA = np.kron(sA,sAj)
+
+
+    def __call__(self,xt:jnp.ndarray,theta:jnp.ndarray) -> jnp.ndarray:
+        """Encoding ansatz V(xt). Each variable is encoded in a qubit, without entanglement.
+        Rotations are 2-parameters groups |Rx|-|Rz|.
+        This class must be inherited by or with emc.emulator class.
+
+        Args:
+            xt (jax.numpy.ndarray): x_(t) data. tensor with shape (nE,)
+            theta (jax.numpy.ndarray): Trainable parameters (all). Order: parameters fill the groups in order, and then by columns acting on different qubits. Finally, layers of data re-uploading.
+        Returns
+            sA (np.ndarray): Encoded statevector.
+
+        """
+
+        if theta.ndim == 1:
+            theta_ur = theta.reshape(self.nx,self.nE,3)
+        else:
+            theta_ur = theta
+
+        def U3(sub_thetas):
+            # 2-parameter rotation operator
+            Uo = Rx(sub_thetas[2])@Rz(sub_thetas[1])@Rx(sub_thetas[0])
+            return Uo
         
-#         return sA
-    
-    
-
-#     def array_to_encoderParameters(self, theta: Union[list, np.ndarray]) -> np.ndarray:
-#         """Convert a list or numpy array of parameters to the format required by the __call__ method.
-
-#         Args:
-#             theta (list or np.ndarray): Flat list or numpy array of parameters.
-
-#         Returns:
-#             np.ndarray: encoderParameters as numpy array with shape (nx,nE,3).
-#         """
-#         if isinstance(theta, list):
-#             theta = np.array(theta)
-
-#         return theta.reshape(self.nx, self.nE, 3)
+        sA = [1.]
 
 
+        def make_layer_theta(layer_params):
+            gates = jax.vmap(U3)(layer_params)
+            return reduce(jnp.kron, gates)
+        
+        layer_xin = reduce(jnp.kron,jax.vmap(Ry)(xt))
 
-#     def encoderParameters_to_array(self, theta: Union[list, np.ndarray]) -> np.ndarray:
-#         """Convert an object with the format required by the __call__ method to a numpy array.
+        def scan_body(carry_sA, layer_params):
+            layer = jnp.dot(layer_xin, make_layer_theta(layer_params))
+            new_sA= jnp.dot(layer,carry_sA)
+            return new_sA, None
+        
+        sA = layer_xin[:,0]
 
-#         Args:
-#             theta (list or np.ndarray): Flat list or numpy array of parameters.
+        if self.nx >= 1:
+            sA, _ = jax.lax.scan(scan_body, sA, theta_ur)
+        
+        return sA
 
-#         Returns:
-#             np.ndarray: flattened parameters array.
-#         """
-
-#         return theta.flatten()
-
-
-
-#     def getRndParameters(self, par_rng: Union[int, np.random.Generator, None] = None) -> list:
-#         """Generate random parameters for the ansatz.
-
-#         Args:
-#             rseed (Union[int, np.random.Generator, None], optional): Random generator or seed for reproducibility. Defaults to None.
-
-#         Returns:
-#             list: Randomly generated parameters for the ansatz.
-#         """
-#         if par_rng is not np.random.Generator: par_rng = np.random.default_rng(par_rng)
-
-#         return par_rng.random((self.nx, self.nE, 3))
     
 
+    def array_to_encoderParameters(self, theta: jnp.ndarray) -> jnp.ndarray:
+        """Convert a numpy FLAT array of parameters to the format required by the __call__ method.
 
-#     def getShiftedParameters(self, theta: np.ndarray, ish: int, shift: float) -> np.ndarray:
-#         """Get shifted parameters for the encoding unitary, when a single index is given and theta is in the emcParameter format.
+        Args:
+            theta (jax.numpy.ndarray): Numpy array of parameters.
+        Returns:
+            jax.numpy.ndarray: encoderParameters as numpy array with shape (nx,nE,2).
+        """
+        
+        return theta.reshape(self.nx, self.nE, 3)
 
-#         Args:
-#             theta (Union[list, np.ndarray]): Parameters to be shifted.
-#             ish (tuple): Indices of the parameters to be shifted.
-#             shift (float): Shift value.
 
-#         Returns:
-#             np.ndarray: Shifted parameters.
-#         """
-#         reupload_index = ish//(3*self.nE)
-#         qubit_index = (ish%(3*self.nE))//3
-#         group_index = qubit_index % 3
-#         theta_shifted = theta[reupload_index][qubit_index][group_index] + shift
-#         return theta_shifted
+
+    def encoderParameters_to_array(self, theta: jnp.ndarray) -> jnp.ndarray:
+        """Convert an object with the format required by the __call__ method to a numpy FLAT array.
+
+        Args:
+            theta (jax.numpy.ndarray): Numpy array of parameters with shape (nx,nE,2).
+        Returns:
+            jax.numpy.ndarray: flattened parameters array.
+        """
+
+        return theta.flatten()
+    
+
+
+    def getRndParameters(self, par_key:jax.Array) -> jnp.ndarray:
+        """Generate random parameters for the ansatz.
+
+        Args:
+            rseed (Union[int, jax.numpy.random.Generator, None], optional): Random generator or seed for reproducibility. Defaults to None.
+        Returns:
+            jax.numpy.ndarray, jax.Array: Randomly generated parameters for the ansatz, Random key.
+        """
+
+        par_key, subkey = jax.random.split(par_key)
+
+        return jax.random.uniform(subkey,(self.nx, self.nE, 3)), par_key
+    
+
+    def tree_flatten(self):
+        children = (self.NE,self.Nparams,self.info,)
+        aux_data = (self.nE,self.nx,)
+        return (children,aux_data)
+    
+    @classmethod
+    def tree_unflatten(cls,aux_data,children):
+        NE, Nparams, info = children
+        obj = cls(*aux_data)
+        obj.NE = NE
+        obj.Nparams = Nparams
+        obj.info = info
+        return obj
+
 
 
 

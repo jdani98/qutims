@@ -1,7 +1,7 @@
 Se hacen en compute -c 4 tres paquetas de test. Las modificaciones son una a una sobre el script original (abajo).
 
 1- Se ponen cada nT,nE,nM,nL,nx en 0. La red funciona con nT,nM,nL y nx, pero no para nE, para el que salta un Assertion Error.
-2- Se definen mal nE y nM en encoder, evolver y outlayer, sumando 1 unidad. Salta Assertion Error nada más instanciar EMCNet.
+2- Se definen mal nE y nM en encoder, evolver y outlayer, sumando 1 unidad. También en la generación del xin. Salta Assertion Error nada más instanciar EMCNet.
 3- Se modifican par_seed, shots y shot_seed en instancia y en call a EMCNet. Todas las configuraciones probadas dan los resultados esperados.
 
 

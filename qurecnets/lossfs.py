@@ -52,7 +52,7 @@ class mse(lossfun):
 
         if wout is None:
             wout_arr = jnp.arange(len(y), dtype=int)
-        if wout is list:
+        if isinstance(wout,list):
             wout_arr = jnp.array(wout, dtype=int)
 
         Nwout = len(wout_arr)
@@ -123,7 +123,7 @@ class rmse(lossfun):
         #TODO: assertion error si las longitudes no coinciden porque la expresión del return "traga" con logitudes diferentes
         if wout is None:
             wout_arr = jnp.arange(len(y), dtype=int)
-        if wout is list:
+        if isinstance(wout,list):
             wout_arr = jnp.array(wout, dtype=int)
 
         Nwout = len(wout_arr)
@@ -177,7 +177,7 @@ class PearsonsCorrelation(lossfun):
         """
         if wout is None:
             wout_arr = jnp.arange(len(y), dtype=int)
-        if wout is list:
+        if isinstance(wout,list):
             wout_arr = jnp.array(wout, dtype=int)
 
         Nwout = len(wout_arr)
@@ -223,7 +223,7 @@ class capacity(lossfun):
         """
         if wout is None:
             wout_arr = jnp.arange(len(y), dtype=int)
-        if wout is list:
+        if isinstance(wout,list):
             wout_arr = jnp.array(wout, dtype=int)
 
         ybm = jnp.mean(yb[wout_arr])
@@ -248,3 +248,64 @@ class capacity(lossfun):
 #             wout = list(range(len(y)))
 #         Nwout = len(wout)
 #         return 1.
+
+
+
+@register_pytree_node_class
+class BinaryCrossEntropy(lossfun):
+    """Class for (mean) Binary Cross Entropy Loss function.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+        ARGS = dict(locals())
+        ARGS.pop('self', None)
+        ARGS.pop('__class__', None)
+
+        self.info |= {'_class_': self.__class__.__name__, '_args_': ARGS}
+    
+
+
+    def __call__(self, yb:jnp.ndarray,y:jnp.ndarray,wout:Union[jnp.ndarray,list,None]=None):
+        """Loss function. Binary Cross Entropy of prediction and targets. When they are series (i.e., nT>1), it is the average of
+        binary cross entropy evaluated on every single point.
+
+        Args:
+            yb (jax.numpy.ndarray): Output series evaluated from QRNN. shape (nT,)
+            y (jax.numpy.ndarray): Target series. shape (nT,)
+            wout (Union[jax.numpy.ndarray,list,None]): List of points to predict. Loss is computed with yb[-Nwout:]-y[-Nwout:]. Default: all points.
+
+        Returns:
+            float: Binary Cross Entropy Loss function
+        """
+
+        assert len(yb)==len(y), "Length of yb and y are different"
+        if wout is None:
+            wout_arr = jnp.arange(len(y), dtype=int)
+        if isinstance(wout,list):
+            wout_arr = jnp.array(wout, dtype=int)
+
+        Nwout = len(wout_arr)
+        y = jnp.array(y, dtype=int)
+
+        def bce(prob,tar):
+            epsilon = 1.e-7
+            prob = jnp.clip(prob, epsilon, 1.0-epsilon)
+            loss = (tar * jnp.log(prob) + (1 - tar) * jnp.log(1 - prob))
+            return loss
+
+        bce_msamp = jax.vmap(bce)(yb[wout_arr],y[wout_arr])
+
+        return -(1./Nwout)*jnp.sum(bce_msamp)
+
+
+
+    def tree_flatten(self):
+        children = ()
+        aux_data = ()
+        return (children,aux_data)
+    
+    @classmethod
+    def tree_unflatten(cls,aux_data,children):
+        return cls()

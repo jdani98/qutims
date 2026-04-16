@@ -15,7 +15,7 @@ sys.path.append('..')
 import argparse
 
 from qurecnets.networks import EMCNet, emcParameters
-from qurecnets.unilayers import encodeP2, CZladder2p1
+from qurecnets.unilayers import encodeP2, CZladder2p1, RealAmplitudes
 from qurecnets.lossfs import mse, rmse
 from qurecnets.outlayers import expectZ
 from qurecnets.modelling import Model
@@ -39,7 +39,7 @@ job_id_seed = sum([int(a) for a in job_id.split('-')])
 
 # main
 encoder = encodeP2(nE, nx)
-evolver = CZladder2p1(nE, nM, nL)
+evolver = RealAmplitudes(nE, nM, nL, entanglement='etom')
 outlayer = expectZ(nE)
 
 qrnn = EMCNet(nT=nT, nE=nE, nM=nM, encoder=encoder, evolver=evolver, outlayer=outlayer, par_seed=job_id_seed)

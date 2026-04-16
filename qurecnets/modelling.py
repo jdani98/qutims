@@ -268,7 +268,7 @@ class Trainer:
         ARGS.pop('__class__', None)
         ARGS['network'] = network.info
         ARGS['lossf'] = lossf.info
-        ARGS['costf'] = costf.info
+        ARGS['costf'] = costf.info # BUG: if None, it does not work
         
         self.network = network
         self.lossf = lossf
@@ -360,7 +360,7 @@ class Trainer:
         yref_wout = yref[:,wout]
 
         y_theta = jax.vmap(self.network.__call__, in_axes=(None,0))(theta,xin)[:,wout] # avoid loop by using vmap #TODO: add shots argument and in_axes=(None,0,None)
-
+        
         loss_theta = self.lossf(y_theta.flatten(), yref_wout.flatten())
 
         return loss_theta
@@ -519,15 +519,17 @@ class Trainer:
     #     return grad
 
 
-    def compute_cost(self,theta:jnp.ndarray,xin:jnp.ndarray, yref:jnp.ndarray, wout:Union[list,jnp.ndarray,int,None]=None, shots:int=None):
+    @partial(jax.jit, static_argnums=(0))
+    def compute_cost(self,theta:jnp.ndarray,xin:jnp.ndarray, yref:jnp.ndarray, wout:jnp.ndarray):
         """Score function: function for cost function of training or validation dataset.
 
         Args:
             theta (jax.numpy.ndarray): Set of trainable parameters.
             xin (jax.numpy.ndarray): Input data. Its shape must be (Nsamples,nT,nE)
             yref (jax.numpy.ndarray): Output reference data. Its shape must be (Nsamples,nT)
-            shots (int, optional): (Not supported v0.4.0) Number of shots for simulated sampling noise. Defaults to None.
-                                   If None, the number is defined in the constructor; else, the argument value is considered.
+            wout (jax.numpy.ndarray): 
+            #shots (int, optional): (Not supported v0.4.0) Number of shots for simulated sampling noise. Defaults to None.
+            #                       If None, the number is defined in the constructor; else, the argument value is considered.
 
         Returns:
             float: Loss.
@@ -539,7 +541,7 @@ class Trainer:
             wout = list(range(-wout,0))
         
         yref_wout = yref[:,wout]
-        yb = np.zeros_like(yref_wout)
+        #yb = np.zeros_like(yref_wout)
 
         yb = jax.vmap(self.network.__call__, in_axes=(None,0))(theta,xin)[:,wout] # avoid loop by using vmap #TODO: add shots argument and in_axes=(None,0,None)
         cost = self.costf(yb.flatten(), yref_wout.flatten())
@@ -711,7 +713,7 @@ class Trainer:
                 self.current_epoch += 1; self.plateau += 1
                 epoch_in_loop += 1
 
-                if verbose and jax.process_index() == 0:
+                if verbose and jax.process_index() == 0: # TODO: avoid printing every epoch
                     logger.info(' Starting epoch %i/%i' %(self.current_epoch, self.epochs))
 
                 if self.shuffle:
@@ -808,10 +810,9 @@ class Trainer:
                         if verbose: logger.info(" Best gradient saved in %s" %hdf5_fname)
                 
                 # 1.3.4. Save checkpoint for recovering in case of failure
-                if self.current_epoch%checkpoint == 0 and jax.process_index() == 0:
+                if self.current_epoch%checkpoint == 0 and self.current_epoch!=self.epochs and jax.process_index() == 0:
                     ckptime = time.time_ns()
-                    if save_hdf5:
-                        save_dict_to_h5(hdf5_fname, {f'run/_vars_/checkpoint_time/{self.current_epoch}': ckptime})
+                    save_dict_to_h5(hdf5_fname, {f'run/_vars_/checkpoint_time/{self.current_epoch}': ckptime})
                         
                     self.save_ckp(objfname, self.current_epoch)
                     if verbose: logger.info(' Checkpoint saved at epoch %i' %self.current_epoch)
@@ -872,7 +873,7 @@ class Trainer:
         aux_data = dict(network=self.network,
                         lossf=self.lossf,
                         nwout=self.nwout,
-                        datfile=self.datfile,
+                        datfile=self.datfile, # TODO: this should never be an immutable attribute since I want my model to see new data
                         partitions=self.partitions,
                         ddist_seed=self.ddist_seed,
                         norm_factor=self.norm_factor,
@@ -987,6 +988,8 @@ class Model(Trainer):
                 if select_param=='best':
                     params = f['run/_vars_/best_parameters']['params'][()]
         
+        # TODO (v0.4.1): as this methods allows the user to define a new origID for parameters, it should allow him/her to add input and labelled data too.
+        
         if jax.process_index() == 0:
             _, (times_x_tr, times_y_tr, seqcs_xin_tr, seqcs_y_tr,  times_x_val, times_y_val, seqcs_xin_val, seqcs_y_val) = \
             prepare_data(self.datfile, self.network, self.wout, partitions=(self.train_samples,self.val_samples,self.test_samples), trval_choice=trval_choice, norm_factor=self.norm_factor, normalize=self.normalize) # (1/12) encontrado BUG: normalize no estaba indicado en v0.3.0
@@ -1003,12 +1006,12 @@ class Model(Trainer):
 
 
 
-    def evaluate(self, origID:Union[str,None]=None, path:str='', costfs:Union[tuple,list,None]=None, shots:Union[int,None]=None, select_param:str='best'):
+    def evaluate(self, origID:Union[str,None]=None, path:str='', costfs:Union[tuple,list,None]=None, shots:Union[int,None]=None, select_param:str='best'): #TODO: change name to compute_metrics
         """ Method to compute scores on dataset.
 
         Args:
             origID (Union[str,None], optional): Original model ID. If the model was recovered, it is the original ID (origID). 
-                                    Else, it is both modelID and origID. If None, the constructor's value is taken. Defaults to None.
+                                                Else, it is both modelID and origID. If None, the constructor's value is taken. Defaults to None.
             path (str, optional): Path to recover original files. (!) Even when the model was recovered, fill it if the path is not the current. Defaults to current path.
             costfs (Union[tuple,list,None], optional): List of cost functions (type lossfun) to compute scores. Defaults to the main model's cost.
             shots (Union[int,None], optional): Number of shots for simulated sampling noise. Defaults to None.
