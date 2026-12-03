@@ -4,7 +4,10 @@ slurm*
 runpymulti.sh
 runpy.sh
 
+build/
+qutims.egg-info/
 __pycache__/
+
 .ipynb_checkpoints/
 *.ipynb
 
